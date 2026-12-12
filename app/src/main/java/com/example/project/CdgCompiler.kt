@@ -7,6 +7,7 @@ import com.example.cdg.CdgPacket
 import com.example.lyrics.LyricLine
 import com.example.lyrics.LyricSyllable
 import com.example.lyrics.LyricVoice
+import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.hypot
 import kotlin.math.roundToInt
@@ -696,16 +697,21 @@ object CdgCompiler {
         val topY = (CdgConstants.SAFE_TOP + ((CdgConstants.SAFE_HEIGHT - totalBlockHeight) / 2)).coerceIn(minTop, maxTop)
 
         val lineYs = IntArray(count) { s -> topY + s * (lineHeight + lineSpacing) }
+        val topOutlinePad = if (cfg.textOutlineEnabled) cfg.textOutlineThicknessPx.coerceIn(1, 2) + 2 else 2
+        val bottomFxPad = maxOf(
+            if (cfg.textOutlineEnabled) cfg.textOutlineThicknessPx.coerceIn(1, 2) + 2 else 2,
+            if (cfg.textShadowEnabled) cfg.textShadowOffsetY.coerceIn(1, 4) + 2 else 2
+        )
         val bandTops = IntArray(count)
         val bandBottoms = IntArray(count)
         for (s in 0 until count) {
             bandTops[s] = if (s == 0) {
-                (lineYs[0] - 3).coerceAtLeast(CdgConstants.SAFE_TOP)
+                (lineYs[0] - topOutlinePad).coerceAtLeast(CdgConstants.SAFE_TOP)
             } else {
                 (lineYs[s - 1] + lineHeight + lineSpacing / 2).coerceIn(CdgConstants.SAFE_TOP, CdgConstants.SAFE_BOTTOM)
             }
             bandBottoms[s] = if (s == count - 1) {
-                (lineYs[s] + lineHeight + 3).coerceAtMost(CdgConstants.SAFE_BOTTOM)
+                (lineYs[s] + lineHeight + bottomFxPad).coerceAtMost(CdgConstants.SAFE_BOTTOM)
             } else {
                 (lineYs[s] + lineHeight + lineSpacing / 2).coerceIn(bandTops[s] + 1, CdgConstants.SAFE_BOTTOM)
             }
@@ -753,34 +759,70 @@ object CdgCompiler {
             listOf(LyricSyllable(line.text, line.startMs, line.endMs, isEstimated = true))
         }
 
-        val placedSyllables = mutableListOf<PlacedSyllable>()
+        // Pre-rasterize every syllable so shadow, outline, and foreground render in clean non-overlapping passes
+        data class RasterizedSyl(val syl: LyricSyllable, val mask: TextMask, val x: Int)
+        val rasterized = ArrayList<RasterizedSyl>(syls.size)
         for (syl in syls) {
             val mask = rasterizer.rasterize(syl.text, cfg.fontOption, cfg.fontSizePx)
-            val sylMaskFull = BooleanArray(CdgConstants.PIXEL_COUNT)
-            var minPy = clipBottom
-            var maxPy = clipTop
+            rasterized.add(RasterizedSyl(syl, mask, cursorX))
+            cursorX += rasterizer.measureTextWidth(syl.text, cfg.fontOption, cfg.fontSizePx)
+        }
 
-            // 1px dark outline around text pixels, clipped strictly to this slot band
-            for (my in 0 until mask.height) {
-                for (mx in 0 until mask.width) {
-                    if (mask.pixels[my * mask.width + mx]) {
-                        val px = cursorX + mx
-                        val py = lineY + my
+        // Pass 1: Black drop shadow (clipped strictly to this slot band)
+        if (cfg.textShadowEnabled) {
+            val shadowColor = (cfg.shadowColorIndex and 0x0F).toByte()
+            val sx = cfg.textShadowOffsetX.coerceIn(1, 4)
+            val sy = cfg.textShadowOffsetY.coerceIn(1, 4)
+            val steps = maxOf(sx, sy)
+            for (item in rasterized) {
+                val mask = item.mask
+                val baseX = item.x
+                for (my in 0 until mask.height) {
+                    val py = lineY + my
+                    for (mx in 0 until mask.width) {
+                        if (!mask.pixels[my * mask.width + mx]) continue
+                        val px = baseX + mx
+                        for (st in 1..steps) {
+                            val dx = ((sx * st) + steps - 1) / steps
+                            val dy = ((sy * st) + steps - 1) / steps
+                            val spx = px + dx
+                            val spy = py + dy
+                            if (spx in CdgConstants.SAFE_LEFT until CdgConstants.SAFE_RIGHT &&
+                                spy in clipTop until clipBottom
+                            ) {
+                                targetPixels[spy * CdgConstants.SCREEN_WIDTH + spx] = shadowColor
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Pass 2: Crisp 1px or 2px black text outline (clipped strictly to this slot band)
+        if (cfg.textOutlineEnabled) {
+            val outlineColor = (cfg.outlineColorIndex and 0x0F).toByte()
+            val radius = cfg.textOutlineThicknessPx.coerceIn(1, 2)
+            for (item in rasterized) {
+                val mask = item.mask
+                val baseX = item.x
+                for (my in 0 until mask.height) {
+                    val py = lineY + my
+                    for (mx in 0 until mask.width) {
+                        if (!mask.pixels[my * mask.width + mx]) continue
+                        val px = baseX + mx
                         if (px in CdgConstants.SAFE_LEFT until CdgConstants.SAFE_RIGHT &&
                             py in clipTop until clipBottom
                         ) {
-                            for (oy in -1..1) {
-                                for (ox in -1..1) {
+                            for (oy in -radius..radius) {
+                                for (ox in -radius..radius) {
                                     if (ox == 0 && oy == 0) continue
+                                    if (radius == 2 && abs(ox) == 2 && abs(oy) == 2) continue
                                     val npx = px + ox
                                     val npy = py + oy
                                     if (npx in CdgConstants.SAFE_LEFT until CdgConstants.SAFE_RIGHT &&
                                         npy in clipTop until clipBottom
                                     ) {
-                                        val nIdx = npy * CdgConstants.SCREEN_WIDTH + npx
-                                        if (targetPixels[nIdx].toInt() == cfg.bgColorIndex) {
-                                            targetPixels[nIdx] = cfg.outlineColorIndex.toByte()
-                                        }
+                                        targetPixels[npy * CdgConstants.SCREEN_WIDTH + npx] = outlineColor
                                     }
                                 }
                             }
@@ -788,16 +830,25 @@ object CdgCompiler {
                     }
                 }
             }
+        }
 
-            // Fill unsung glyph foreground pixels (each pixel owned by at most one syllable)
+        // Pass 3: Unsung foreground glyph pixels (always clean on top of shadow & outline; owned by at most one syllable)
+        val placedSyllables = mutableListOf<PlacedSyllable>()
+        for (item in rasterized) {
+            val mask = item.mask
+            val baseX = item.x
+            val syl = item.syl
+            val sylMaskFull = BooleanArray(CdgConstants.PIXEL_COUNT)
+            var minPy = clipBottom
+            var maxPy = clipTop
+
             for (my in 0 until mask.height) {
+                val py = lineY + my
+                if (py !in clipTop until clipBottom) continue
                 for (mx in 0 until mask.width) {
                     if (mask.pixels[my * mask.width + mx]) {
-                        val px = cursorX + mx
-                        val py = lineY + my
-                        if (px in CdgConstants.SAFE_LEFT until CdgConstants.SAFE_RIGHT &&
-                            py in clipTop until clipBottom
-                        ) {
+                        val px = baseX + mx
+                        if (px in CdgConstants.SAFE_LEFT until CdgConstants.SAFE_RIGHT) {
                             val idx = py * CdgConstants.SCREEN_WIDTH + px
                             targetPixels[idx] = unsungColor.toByte()
                             if (!wipeAssigned[idx]) {
@@ -811,12 +862,12 @@ object CdgCompiler {
                 }
             }
 
-            val sylEndX = (cursorX + mask.width).coerceAtMost(CdgConstants.SAFE_RIGHT)
+            val sylEndX = (baseX + mask.width).coerceAtMost(CdgConstants.SAFE_RIGHT)
             if (minPy <= maxPy) {
                 placedSyllables.add(
                     PlacedSyllable(
                         mask = sylMaskFull,
-                        startX = cursorX.coerceAtLeast(CdgConstants.SAFE_LEFT),
+                        startX = baseX.coerceAtLeast(CdgConstants.SAFE_LEFT),
                         endX = sylEndX,
                         minRow = (minPy / CdgConstants.TILE_HEIGHT).coerceIn(1, CdgConstants.TILES_Y - 2),
                         maxRow = (maxPy / CdgConstants.TILE_HEIGHT).coerceIn(1, CdgConstants.TILES_Y - 2),
@@ -827,8 +878,6 @@ object CdgCompiler {
                     )
                 )
             }
-
-            cursorX += rasterizer.measureTextWidth(syl.text, cfg.fontOption, cfg.fontSizePx)
         }
         return placedSyllables
     }
@@ -1105,8 +1154,7 @@ object CdgCompiler {
             text = project.title.ifBlank { "CD+G Karaoke" },
             y = 76,
             colorIndex = cfg.defaultUnsungColor,
-            outlineColorIndex = cfg.outlineColorIndex,
-            font = cfg.fontOption,
+            cfg = cfg,
             fontSizePx = (cfg.fontSizePx + 2).coerceAtMost(24),
             rasterizer = rasterizer
         )
@@ -1116,8 +1164,7 @@ object CdgCompiler {
                 text = project.artist,
                 y = 114,
                 colorIndex = cfg.duetSungColor,
-                outlineColorIndex = cfg.outlineColorIndex,
-                font = cfg.fontOption,
+                cfg = cfg,
                 fontSizePx = (cfg.fontSizePx - 2).coerceAtLeast(12),
                 rasterizer = rasterizer
             )
@@ -1130,13 +1177,69 @@ object CdgCompiler {
         text: String,
         y: Int,
         colorIndex: Int,
-        outlineColorIndex: Int,
-        font: StudioFontOption,
+        cfg: LyricDisplayConfig,
         fontSizePx: Int,
         rasterizer: PixelTextRasterizer
     ) {
-        val mask = rasterizer.rasterize(text, font, fontSizePx)
+        val mask = rasterizer.rasterize(text, cfg.fontOption, fontSizePx)
         val startX = ((CdgConstants.SCREEN_WIDTH - mask.width) / 2).coerceAtLeast(CdgConstants.SAFE_LEFT)
+
+        // Pass 1: Drop shadow
+        if (cfg.textShadowEnabled) {
+            val shadowColor = (cfg.shadowColorIndex and 0x0F).toByte()
+            val sx = cfg.textShadowOffsetX.coerceIn(1, 4)
+            val sy = cfg.textShadowOffsetY.coerceIn(1, 4)
+            val steps = maxOf(sx, sy)
+            for (my in 0 until mask.height) {
+                for (mx in 0 until mask.width) {
+                    if (!mask.pixels[my * mask.width + mx]) continue
+                    val px = startX + mx
+                    val py = y + my
+                    for (st in 1..steps) {
+                        val spx = px + ((sx * st) + steps - 1) / steps
+                        val spy = py + ((sy * st) + steps - 1) / steps
+                        if (spx in CdgConstants.SAFE_LEFT until CdgConstants.SAFE_RIGHT &&
+                            spy in CdgConstants.SAFE_TOP until CdgConstants.SAFE_BOTTOM
+                        ) {
+                            frame[spy * CdgConstants.SCREEN_WIDTH + spx] = shadowColor
+                        }
+                    }
+                }
+            }
+        }
+
+        // Pass 2: Outline
+        if (cfg.textOutlineEnabled) {
+            val outlineColor = (cfg.outlineColorIndex and 0x0F).toByte()
+            val radius = cfg.textOutlineThicknessPx.coerceIn(1, 2)
+            for (my in 0 until mask.height) {
+                for (mx in 0 until mask.width) {
+                    if (!mask.pixels[my * mask.width + mx]) continue
+                    val px = startX + mx
+                    val py = y + my
+                    if (px in CdgConstants.SAFE_LEFT until CdgConstants.SAFE_RIGHT &&
+                        py in CdgConstants.SAFE_TOP until CdgConstants.SAFE_BOTTOM
+                    ) {
+                        for (oy in -radius..radius) {
+                            for (ox in -radius..radius) {
+                                if (ox == 0 && oy == 0) continue
+                                if (radius == 2 && abs(ox) == 2 && abs(oy) == 2) continue
+                                val nx = px + ox
+                                val ny = py + oy
+                                if (nx in CdgConstants.SAFE_LEFT until CdgConstants.SAFE_RIGHT &&
+                                    ny in CdgConstants.SAFE_TOP until CdgConstants.SAFE_BOTTOM
+                                ) {
+                                    frame[ny * CdgConstants.SCREEN_WIDTH + nx] = outlineColor
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Pass 3: Foreground glyph
+        val fgColor = (colorIndex and 0x0F).toByte()
         for (my in 0 until mask.height) {
             for (mx in 0 until mask.width) {
                 if (mask.pixels[my * mask.width + mx]) {
@@ -1145,22 +1248,7 @@ object CdgCompiler {
                     if (px in CdgConstants.SAFE_LEFT until CdgConstants.SAFE_RIGHT &&
                         py in CdgConstants.SAFE_TOP until CdgConstants.SAFE_BOTTOM
                     ) {
-                        for (oy in -1..1) {
-                            for (ox in -1..1) {
-                                val nx = px + ox
-                                val ny = py + oy
-                                if (nx in CdgConstants.SAFE_LEFT until CdgConstants.SAFE_RIGHT &&
-                                    ny in CdgConstants.SAFE_TOP until CdgConstants.SAFE_BOTTOM
-                                ) {
-                                    val idx = ny * CdgConstants.SCREEN_WIDTH + nx
-                                    if (ox == 0 && oy == 0) {
-                                        frame[idx] = colorIndex.toByte()
-                                    } else if (frame[idx].toInt() != colorIndex) {
-                                        frame[idx] = outlineColorIndex.toByte()
-                                    }
-                                }
-                            }
-                        }
+                        frame[py * CdgConstants.SCREEN_WIDTH + px] = fgColor
                     }
                 }
             }

@@ -83,6 +83,21 @@ enum class LyricWipeStyle(val label: String) {
     SYLLABLE_SNAP("Word Snap")
 }
 
+enum class ScreenBackgroundPreset(
+    val label: String,
+    val color: CdgColor
+) {
+    BLACK("Black Screen", CdgColor(0, 0, 0)),
+    GREEN("Green Screen", CdgColor(0, 15, 0)),
+    BLUE("Blue Screen", CdgColor(0, 0, 15)),
+    RED("Red Screen", CdgColor(15, 0, 0));
+
+    companion object {
+        fun matchOrNull(color: CdgColor): ScreenBackgroundPreset? =
+            entries.firstOrNull { it.color == color }
+    }
+}
+
 data class LyricDisplayConfig(
     val titleCardEnabled: Boolean = true,
     val titleCardDurationMs: Long = 2800L,
@@ -91,6 +106,11 @@ data class LyricDisplayConfig(
     val rollingReplaceDelayMs: Long = 180L,
     val textAlignment: LyricTextAlignment = LyricTextAlignment.CENTER,
     val wipeStyle: LyricWipeStyle = LyricWipeStyle.SMOOTH_PIXEL,
+    val textOutlineEnabled: Boolean = true,
+    val textOutlineThicknessPx: Int = 1,
+    val textShadowEnabled: Boolean = true,
+    val textShadowOffsetX: Int = 2,
+    val textShadowOffsetY: Int = 2,
     val countdownDotsEnabled: Boolean = true,
     val countdownThresholdMs: Long = 4500L,
     val fontOption: StudioFontOption = StudioFontOption.SPACE_GROTESK,
@@ -98,6 +118,7 @@ data class LyricDisplayConfig(
     val bgColorIndex: Int = 0,
     val borderColorIndex: Int = 0,
     val outlineColorIndex: Int = 5,
+    val shadowColorIndex: Int = 5,
     val defaultUnsungColor: Int = 1,
     val defaultSungColor: Int = 2,
     val maleUnsungColor: Int = 6,

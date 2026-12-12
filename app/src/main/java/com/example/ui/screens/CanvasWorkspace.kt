@@ -68,6 +68,7 @@ import androidx.compose.ui.unit.dp
 import com.example.cdg.CdgColor
 import com.example.project.CdgProject
 import com.example.project.GraphicTransition
+import com.example.project.ScreenBackgroundPreset
 import com.example.project.StudioFontOption
 import com.example.tools.CanvasDrawTool
 import com.example.ui.theme.ClipCrimson
@@ -120,6 +121,7 @@ fun CanvasWorkspace(
     onScanStep: (Int) -> Unit,
     onSelectScanSpeed: (Float, Boolean) -> Unit,
     onCustomScanSpeedTextChange: (String) -> Unit,
+    onSelectScreenBackground: (ScreenBackgroundPreset) -> Unit,
     onUpdatePaletteColor: (Int, CdgColor) -> Unit,
     onAddPaletteFadeOrCycle: (fadeMs: Int, cycleSteps: Int) -> Unit,
     modifier: Modifier = Modifier
@@ -471,6 +473,38 @@ fun CanvasWorkspace(
                         style = MaterialTheme.typography.labelMedium,
                         color = PhosphorCyan
                     )
+                }
+
+                // CD+G Screen Background Presets (Black / Green / Blue / Red Screen)
+                val bgColor = project.palette.getOrElse(project.lyricConfig.bgColorIndex) { CdgColor.BLACK }
+                val activeBgPreset = ScreenBackgroundPreset.matchOrNull(bgColor)
+                Text(
+                    text = "CD+G Screen Background",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = StudioTextSecondary
+                )
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    ScreenBackgroundPreset.entries.forEach { preset ->
+                        FilterChip(
+                            selected = activeBgPreset == preset,
+                            onClick = { onSelectScreenBackground(preset) },
+                            leadingIcon = {
+                                Box(
+                                    modifier = Modifier
+                                        .size(14.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(preset.color.toArgb()))
+                                        .border(1.dp, StudioBorder, CircleShape)
+                                )
+                            },
+                            label = { Text(preset.label) },
+                            modifier = Modifier.testTag("canvas_bg_preset_${preset.name.lowercase()}")
+                        )
+                    }
                 }
 
                 // Two rows of 8 swatches

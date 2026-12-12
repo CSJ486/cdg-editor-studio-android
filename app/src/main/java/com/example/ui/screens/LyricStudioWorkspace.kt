@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -56,6 +57,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.cdg.CdgColor
 import com.example.lyrics.LyricLine
 import com.example.lyrics.LyricSyllable
 import com.example.lyrics.LyricVoice
@@ -64,6 +66,7 @@ import com.example.project.LyricDisplayConfig
 import com.example.project.LyricDisplayMode
 import com.example.project.LyricTextAlignment
 import com.example.project.LyricWipeStyle
+import com.example.project.ScreenBackgroundPreset
 import com.example.project.StudioFontOption
 import com.example.ui.theme.ClipCrimson
 import com.example.ui.theme.DuetMagenta
@@ -97,6 +100,7 @@ fun LyricStudioWorkspace(
     onSplitSyllables: (String) -> Unit,
     onAutoTimeUntimed: () -> Unit,
     onAddClearBreak: () -> Unit,
+    onSelectScreenBackground: (ScreenBackgroundPreset) -> Unit,
     onUpdateConfig: (LyricDisplayConfig) -> Unit,
     onSeekMs: (Long) -> Unit,
     modifier: Modifier = Modifier
@@ -515,6 +519,111 @@ fun LyricStudioWorkspace(
                                     color = if (line.isClearLine) DuetMagenta else Color.White
                                 )
                             }
+                        }
+                    }
+                }
+            }
+        }
+
+        // CD+G Background Screen & Black Text Outline / Drop Shadow
+        val currentBgColor = project.palette.getOrElse(cfg.bgColorIndex) { CdgColor.BLACK }
+        val activeBgPreset = ScreenBackgroundPreset.matchOrNull(currentBgColor)
+        Surface(
+            color = StudioPanel,
+            shape = MaterialTheme.shapes.medium,
+            modifier = Modifier.testTag("lyric_bg_and_fx_card")
+        ) {
+            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("CD+G Background & Text Effects", style = MaterialTheme.typography.titleSmall, color = SignalEmerald)
+
+                Text(
+                    text = "Screen Background",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = StudioTextSecondary
+                )
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    ScreenBackgroundPreset.entries.forEach { preset ->
+                        FilterChip(
+                            selected = activeBgPreset == preset,
+                            onClick = { onSelectScreenBackground(preset) },
+                            leadingIcon = {
+                                Box(
+                                    modifier = Modifier
+                                        .size(14.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(preset.color.toArgb()))
+                                        .border(1.dp, StudioBorder, CircleShape)
+                                )
+                            },
+                            label = { Text(preset.label) },
+                            modifier = Modifier.testTag("lyric_bg_preset_${preset.name.lowercase()}")
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Black Text Outline (${cfg.textOutlineThicknessPx}px)", style = MaterialTheme.typography.bodyMedium)
+                    Switch(
+                        checked = cfg.textOutlineEnabled,
+                        onCheckedChange = { onUpdateConfig(cfg.copy(textOutlineEnabled = it)) },
+                        modifier = Modifier.testTag("lyric_outline_switch")
+                    )
+                }
+                if (cfg.textOutlineEnabled) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        listOf(1, 2).forEach { px ->
+                            FilterChip(
+                                selected = cfg.textOutlineThicknessPx == px,
+                                onClick = { onUpdateConfig(cfg.copy(textOutlineThicknessPx = px)) },
+                                label = { Text("Outline ${px}px") },
+                                modifier = Modifier.testTag("lyric_outline_${px}px")
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Black Drop Shadow (+${cfg.textShadowOffsetX}x, +${cfg.textShadowOffsetY}y)",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Switch(
+                        checked = cfg.textShadowEnabled,
+                        onCheckedChange = { onUpdateConfig(cfg.copy(textShadowEnabled = it)) },
+                        modifier = Modifier.testTag("lyric_shadow_switch")
+                    )
+                }
+                if (cfg.textShadowEnabled) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        listOf(1, 2, 3, 4).forEach { offset ->
+                            FilterChip(
+                                selected = cfg.textShadowOffsetX == offset && cfg.textShadowOffsetY == offset,
+                                onClick = {
+                                    onUpdateConfig(
+                                        cfg.copy(textShadowOffsetX = offset, textShadowOffsetY = offset)
+                                    )
+                                },
+                                label = { Text("Shadow ${offset}px") },
+                                modifier = Modifier.testTag("lyric_shadow_offset_$offset")
+                            )
                         }
                     }
                 }

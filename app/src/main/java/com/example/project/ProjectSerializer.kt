@@ -155,6 +155,11 @@ object ProjectSerializer {
             put("rollingReplaceDelayMs", cfg.rollingReplaceDelayMs)
             put("textAlignment", cfg.textAlignment.name)
             put("wipeStyle", cfg.wipeStyle.name)
+            put("textOutlineEnabled", cfg.textOutlineEnabled)
+            put("textOutlineThicknessPx", cfg.textOutlineThicknessPx)
+            put("textShadowEnabled", cfg.textShadowEnabled)
+            put("textShadowOffsetX", cfg.textShadowOffsetX)
+            put("textShadowOffsetY", cfg.textShadowOffsetY)
             put("countdownDotsEnabled", cfg.countdownDotsEnabled)
             put("countdownThresholdMs", cfg.countdownThresholdMs)
             put("fontOption", cfg.fontOption.name)
@@ -162,6 +167,7 @@ object ProjectSerializer {
             put("bgColorIndex", cfg.bgColorIndex)
             put("borderColorIndex", cfg.borderColorIndex)
             put("outlineColorIndex", cfg.outlineColorIndex)
+            put("shadowColorIndex", cfg.shadowColorIndex)
             put("defaultUnsungColor", cfg.defaultUnsungColor)
             put("defaultSungColor", cfg.defaultSungColor)
             put("maleUnsungColor", cfg.maleUnsungColor)
@@ -314,6 +320,11 @@ object ProjectSerializer {
                 wipeStyle = runCatching {
                     LyricWipeStyle.valueOf(cfgObj.optString("wipeStyle"))
                 }.getOrDefault(LyricWipeStyle.SMOOTH_PIXEL),
+                textOutlineEnabled = cfgObj.optBoolean("textOutlineEnabled", true),
+                textOutlineThicknessPx = cfgObj.optInt("textOutlineThicknessPx", 1).coerceIn(1, 2),
+                textShadowEnabled = cfgObj.optBoolean("textShadowEnabled", true),
+                textShadowOffsetX = cfgObj.optInt("textShadowOffsetX", 2).coerceIn(1, 4),
+                textShadowOffsetY = cfgObj.optInt("textShadowOffsetY", 2).coerceIn(1, 4),
                 countdownDotsEnabled = cfgObj.optBoolean("countdownDotsEnabled", true),
                 countdownThresholdMs = cfgObj.optLong("countdownThresholdMs", 4500L),
                 fontOption = runCatching {
@@ -323,6 +334,7 @@ object ProjectSerializer {
                 bgColorIndex = cfgObj.optInt("bgColorIndex", 0),
                 borderColorIndex = cfgObj.optInt("borderColorIndex", 0),
                 outlineColorIndex = cfgObj.optInt("outlineColorIndex", 5),
+                shadowColorIndex = cfgObj.optInt("shadowColorIndex", 5),
                 defaultUnsungColor = cfgObj.optInt("defaultUnsungColor", 1),
                 defaultSungColor = cfgObj.optInt("defaultSungColor", 2),
                 maleUnsungColor = cfgObj.optInt("maleUnsungColor", 6),

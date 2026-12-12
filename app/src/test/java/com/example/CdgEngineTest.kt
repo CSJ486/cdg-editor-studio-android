@@ -16,6 +16,7 @@ import com.example.project.LyricDisplayConfig
 import com.example.project.LyricDisplayMode
 import com.example.project.LyricTextAlignment
 import com.example.project.LyricWipeStyle
+import com.example.project.ScreenBackgroundPreset
 import com.example.project.SourceMode
 import com.example.tools.CanvasToolEngine
 import org.junit.Assert.assertArrayEquals
@@ -479,5 +480,59 @@ class CdgEngineTest {
         val frameX = CdgConstants.SAFE_LEFT + 4
         val frameY = CdgConstants.SAFE_TOP + 4
         assertEquals(4, buf[frameY * CdgConstants.SCREEN_WIDTH + frameX].toInt())
+    }
+
+    @Test
+    fun `screen background presets and black text outline and shadow render accurately`() {
+        for (preset in ScreenBackgroundPreset.entries) {
+            val palette = CdgColor.defaultStudioPalette().toMutableList().apply {
+                this[0] = preset.color
+                this[5] = CdgColor.BLACK
+            }
+            val cfgBase = LyricDisplayConfig(
+                titleCardEnabled = false,
+                countdownDotsEnabled = false,
+                linesPerPage = 2,
+                textOutlineEnabled = false,
+                textShadowEnabled = false,
+                fontSizePx = 14
+            )
+            val cfgOutlineAndShadow = cfgBase.copy(
+                textOutlineEnabled = true,
+                textOutlineThicknessPx = 2,
+                textShadowEnabled = true,
+                textShadowOffsetX = 3,
+                textShadowOffsetY = 3
+            )
+            val line = LyricLine(id = "fx1", text = "KARAOKE", startMs = 1500L, endMs = 3000L, isTimed = true)
+
+            val plainCompiled = CdgCompiler.compile(
+                CdgProject(title = "FX", durationMs = 5000L, palette = palette, lyricLines = listOf(line), lyricConfig = cfgBase),
+                BitmapFont5x7Rasterizer
+            )
+            val fxCompiled = CdgCompiler.compile(
+                CdgProject(title = "FX", durationMs = 5000L, palette = palette, lyricLines = listOf(line), lyricConfig = cfgOutlineAndShadow),
+                BitmapFont5x7Rasterizer
+            )
+
+            val plainDec = CdgDecoder()
+            val fxDec = CdgDecoder()
+            val samplePkt = CdgCompiler.msToPacket(1450L)
+            for (i in 0 until samplePkt.coerceAtMost(plainCompiled.packets.size)) plainDec.processPacket(plainCompiled.packets[i])
+            for (i in 0 until samplePkt.coerceAtMost(fxCompiled.packets.size)) fxDec.processPacket(fxCompiled.packets[i])
+
+            // Verify screen & border decoded ARGB matches the Black / Green / Blue / Red Screen preset
+            val fxArgb = IntArray(CdgConstants.PIXEL_COUNT)
+            fxDec.renderArgb(fxArgb)
+            assertEquals("Border should match ${preset.label}", preset.color.toArgb(), fxArgb[0])
+            assertEquals("Background corner should match ${preset.label}", preset.color.toArgb(), fxArgb[15 * 300 + 15])
+
+            // Verify black outline + drop shadow pixels (index 5 = #000000) appear ONLY when enabled
+            val plainFxCount = plainDec.pixels.count { (it.toInt() and 0x0F) == 5 }
+            val enabledFxCount = fxDec.pixels.count { (it.toInt() and 0x0F) == 5 }
+            assertEquals("No outline/shadow pixels when disabled", 0, plainFxCount)
+            assertTrue("Expected black outline & shadow pixels when enabled", enabledFxCount > 40)
+            assertEquals("Outline/shadow palette slot #5 must be pure black", CdgColor.BLACK, fxDec.palette[5])
+        }
     }
 }

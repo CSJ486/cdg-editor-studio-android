@@ -182,9 +182,58 @@ object CanvasToolEngine {
         colorIndex: Int,
         font: StudioFontOption,
         fontSizePx: Int,
-        rasterizer: PixelTextRasterizer
+        rasterizer: PixelTextRasterizer,
+        outlineColorIndex: Int? = null,
+        outlineThicknessPx: Int = 1,
+        shadowColorIndex: Int? = null,
+        shadowOffsetX: Int = 2,
+        shadowOffsetY: Int = 2
     ) {
         val mask = rasterizer.rasterize(text, font, fontSizePx)
+
+        // Pass 1: Optional drop shadow
+        if (shadowColorIndex != null) {
+            val sc = (shadowColorIndex and 0x0F).toByte()
+            val sx = shadowOffsetX.coerceIn(1, 4)
+            val sy = shadowOffsetY.coerceIn(1, 4)
+            val steps = maxOf(sx, sy)
+            for (my in 0 until mask.height) {
+                for (mx in 0 until mask.width) {
+                    if (!mask.pixels[my * mask.width + mx]) continue
+                    for (st in 1..steps) {
+                        val px = x + mx + ((sx * st) + steps - 1) / steps
+                        val py = y + my + ((sy * st) + steps - 1) / steps
+                        if (px in 0 until CdgConstants.SCREEN_WIDTH && py in 0 until CdgConstants.SCREEN_HEIGHT) {
+                            buffer[py * CdgConstants.SCREEN_WIDTH + px] = sc
+                        }
+                    }
+                }
+            }
+        }
+
+        // Pass 2: Optional outline
+        if (outlineColorIndex != null) {
+            val oc = (outlineColorIndex and 0x0F).toByte()
+            val r = outlineThicknessPx.coerceIn(1, 2)
+            for (my in 0 until mask.height) {
+                for (mx in 0 until mask.width) {
+                    if (!mask.pixels[my * mask.width + mx]) continue
+                    for (oy in -r..r) {
+                        for (ox in -r..r) {
+                            if (ox == 0 && oy == 0) continue
+                            if (r == 2 && abs(ox) == 2 && abs(oy) == 2) continue
+                            val px = x + mx + ox
+                            val py = y + my + oy
+                            if (px in 0 until CdgConstants.SCREEN_WIDTH && py in 0 until CdgConstants.SCREEN_HEIGHT) {
+                                buffer[py * CdgConstants.SCREEN_WIDTH + px] = oc
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Pass 3: Foreground glyph
         val c = (colorIndex and 0x0F).toByte()
         for (my in 0 until mask.height) {
             val py = y + my

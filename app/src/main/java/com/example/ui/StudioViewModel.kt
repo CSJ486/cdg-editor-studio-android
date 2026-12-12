@@ -31,6 +31,7 @@ import com.example.project.LyricDisplayConfig
 import com.example.project.PaletteEvent
 import com.example.project.ProjectSerializer
 import com.example.project.RawPacketOverride
+import com.example.project.ScreenBackgroundPreset
 import com.example.project.SourceMode
 import com.example.project.StudioFontOption
 import com.example.tools.BatchMaker
@@ -545,9 +546,24 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         when (_canvasTool.value) {
             CanvasDrawTool.PENCIL -> CanvasToolEngine.setPixel(buf, x, y, color, _brushSize.value)
             CanvasDrawTool.FLOOD_FILL -> CanvasToolEngine.floodFill(buf, x, y, color)
-            CanvasDrawTool.TEXT -> CanvasToolEngine.stampText(
-                buf, _canvasTextInput.value, x, y, color, _canvasFont.value, _canvasFontSize.value, rasterizer
-            )
+            CanvasDrawTool.TEXT -> {
+                val cfg = _project.value.lyricConfig
+                CanvasToolEngine.stampText(
+                    buffer = buf,
+                    text = _canvasTextInput.value,
+                    x = x,
+                    y = y,
+                    colorIndex = color,
+                    font = _canvasFont.value,
+                    fontSizePx = _canvasFontSize.value,
+                    rasterizer = rasterizer,
+                    outlineColorIndex = if (cfg.textOutlineEnabled) cfg.outlineColorIndex else null,
+                    outlineThicknessPx = cfg.textOutlineThicknessPx,
+                    shadowColorIndex = if (cfg.textShadowEnabled) cfg.shadowColorIndex else null,
+                    shadowOffsetX = cfg.textShadowOffsetX,
+                    shadowOffsetY = cfg.textShadowOffsetY
+                )
+            }
             else -> CanvasToolEngine.setPixel(buf, x, y, color, _brushSize.value)
         }
         renderMonitorFrame(_currentPacketIndex.value)
@@ -676,6 +692,32 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             if (index in nextPal.indices) nextPal[index] = color
             proj.copy(palette = nextPal)
         }
+    }
+
+    fun applyScreenBackground(preset: ScreenBackgroundPreset) {
+        updateProject { proj ->
+            val cfg = proj.lyricConfig
+            val bgIdx = cfg.bgColorIndex.coerceIn(0, 15)
+            val outlineIdx = cfg.outlineColorIndex.coerceIn(0, 15)
+            val shadowIdx = cfg.shadowColorIndex.coerceIn(0, 15)
+
+            fun patchPalette(source: List<CdgColor>): List<CdgColor> {
+                val next = if (source.size == 16) source.toMutableList() else CdgColor.defaultStudioPalette().toMutableList()
+                next[bgIdx] = preset.color
+                if (outlineIdx != bgIdx) next[outlineIdx] = CdgColor.BLACK
+                if (shadowIdx != bgIdx) next[shadowIdx] = CdgColor.BLACK
+                return next
+            }
+
+            proj.copy(
+                palette = patchPalette(proj.palette),
+                paletteEvents = proj.paletteEvents.map { ev ->
+                    ev.copy(colors = patchPalette(ev.colors))
+                },
+                lyricConfig = cfg.copy(borderColorIndex = bgIdx)
+            )
+        }
+        _statusMessage.value = "CD+G background: ${preset.label}"
     }
 
     fun addPaletteFadeOrCycle(fadeMs: Int, cycleSteps: Int) {

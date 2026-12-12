@@ -61,12 +61,12 @@ data class CdgColor(
         }
 
         fun defaultStudioPalette(): List<CdgColor> = listOf(
-            CdgColor(0, 0, 1),    // 0: Deep studio navy-black background
+            CdgColor(0, 0, 0),    // 0: Black screen background
             CdgColor(15, 15, 15), // 1: Crisp white unsung
             CdgColor(0, 14, 15),  // 2: Neon cyan sung
             CdgColor(15, 11, 0),  // 3: Warm amber highlight / duet accent
             CdgColor(15, 4, 9),   // 4: Duet magenta
-            CdgColor(1, 1, 2),    // 5: Shadow / outline dark
+            CdgColor(0, 0, 0),    // 5: Pure black text outline & drop shadow
             CdgColor(0, 9, 12),   // 6: Male unsung cyan-tint
             CdgColor(0, 15, 7),   // 7: Male sung emerald
             CdgColor(15, 9, 12),  // 8: Female unsung rose

@@ -552,6 +552,7 @@ private fun ActiveWorkspaceHost(
             onScanStep = viewModel::scanStep,
             onSelectScanSpeed = viewModel::setPreviewScanSpeed,
             onCustomScanSpeedTextChange = viewModel::setCustomScanSpeedText,
+            onSelectScreenBackground = viewModel::applyScreenBackground,
             onUpdatePaletteColor = viewModel::updatePaletteColor,
             onAddPaletteFadeOrCycle = viewModel::addPaletteFadeOrCycle,
             modifier = Modifier.fillMaxSize()
@@ -576,6 +577,7 @@ private fun ActiveWorkspaceHost(
             onSplitSyllables = viewModel::splitLineIntoSyllables,
             onAutoTimeUntimed = viewModel::autoTimeUntimedLyrics,
             onAddClearBreak = viewModel::addClearLineAtPlayhead,
+            onSelectScreenBackground = viewModel::applyScreenBackground,
             onUpdateConfig = viewModel::updateLyricConfig,
             onSeekMs = viewModel::seekToMs,
             modifier = Modifier.fillMaxSize()
