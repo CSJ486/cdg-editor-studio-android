@@ -215,8 +215,12 @@ fun StudioAppRoot(viewModel: StudioViewModel) {
     }
 
     val snackbarHostState = remember { SnackbarHostState() }
+    LaunchedEffect(activeTab) {
+        snackbarHostState.currentSnackbarData?.dismiss()
+    }
     LaunchedEffect(statusMessage) {
         statusMessage?.let {
+            snackbarHostState.currentSnackbarData?.dismiss()
             snackbarHostState.showSnackbar(it)
             viewModel.clearStatusMessage()
         }

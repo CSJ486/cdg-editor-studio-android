@@ -12,6 +12,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
@@ -91,13 +92,16 @@ class ExampleRobolectricTest {
         composeRule.onNodeWithTag("mp4_fps_59_94").assertExists()
 
         composeRule.onNodeWithTag("mp4_res_720p").performScrollTo().performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("mp4_fps_59_94").performScrollTo().performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Output: 1280×720 (720p 16:9) • 59.94 fps • H.264/AAC").assertExists()
+        composeRule.onNodeWithTag("mp4_output_summary")
+            .assertTextEquals("Output: 1280×720 (720p 16:9) • 59.94 fps • H.264/AAC")
 
         composeRule.onNodeWithTag("mp4_aspect_4_3").performScrollTo().performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Output: 960×720 (720p 4:3) • 59.94 fps • H.264/AAC").assertExists()
+        composeRule.onNodeWithTag("mp4_output_summary")
+            .assertTextEquals("Output: 960×720 (720p 4:3) • 59.94 fps • H.264/AAC")
 
         composeRule.onNodeWithTag("mp4_fps_custom").performScrollTo().performClick()
         composeRule.waitForIdle()
