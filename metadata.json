@@ -1,0 +1,6 @@
+{
+  "name": "CD+G Editor Studio",
+  "description": "Offline CD Graphics (.cdg) karaoke editor with timeline, canvas, lyric sync, packet diagnostics, and MP4/CD+G/BIN+CUE export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

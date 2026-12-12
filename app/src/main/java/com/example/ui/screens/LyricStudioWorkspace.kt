@@ -1,0 +1,419 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.FileOpen
+import androidx.compose.material.icons.filled.TouchApp
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.lyrics.LyricLine
+import com.example.lyrics.LyricSyllable
+import com.example.lyrics.LyricVoice
+import com.example.project.CdgProject
+import com.example.project.LyricDisplayConfig
+import com.example.project.StudioFontOption
+import com.example.ui.theme.ClipCrimson
+import com.example.ui.theme.DuetMagenta
+import com.example.ui.theme.PhosphorCyan
+import com.example.ui.theme.SignalEmerald
+import com.example.ui.theme.StudioBorder
+import com.example.ui.theme.StudioConsole
+import com.example.ui.theme.StudioObsidian
+import com.example.ui.theme.StudioPanel
+import com.example.ui.theme.StudioTextSecondary
+import com.example.ui.theme.VuAmber
+import kotlin.math.roundToInt
+
+enum class TapSyncGranularity(val label: String) {
+    LINE("By Line"),
+    WORD("By Word"),
+    SYLLABLE("By Syllable")
+}
+
+@Composable
+fun LyricStudioWorkspace(
+    project: CdgProject,
+    positionMs: Long,
+    onImportLyricsFile: () -> Unit,
+    onPasteLyricsClipboard: () -> Unit,
+    onAddLyricLine: (String) -> Unit,
+    onUpdateLyricLine: (LyricLine) -> Unit,
+    onDeleteLyricLine: (String) -> Unit,
+    onTapSyncMark: (lineIndex: Int, tokenIndex: Int, granularity: TapSyncGranularity) -> Unit,
+    onSplitSyllables: (String) -> Unit,
+    onUpdateConfig: (LyricDisplayConfig) -> Unit,
+    onSeekMs: (Long) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var granularity by remember { mutableStateOf(TapSyncGranularity.WORD) }
+    var activeLineIdx by remember { mutableIntStateOf(0) }
+    var activeTokenIdx by remember { mutableIntStateOf(0) }
+    var newLineText by remember { mutableStateOf("") }
+    var showFontMenu by remember { mutableStateOf(false) }
+
+    val lines = project.lyricLines
+    val safeLineIdx = activeLineIdx.coerceIn(0, (lines.size - 1).coerceAtLeast(0))
+    val activeLine = lines.getOrNull(safeLineIdx)
+
+    Column(
+        modifier = modifier
+            .verticalScroll(rememberScrollState())
+            .padding(8.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        // Import & Add bar
+        Surface(color = StudioPanel, shape = MaterialTheme.shapes.medium) {
+            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilledTonalButton(
+                        onClick = onImportLyricsFile,
+                        modifier = Modifier.weight(1f).testTag("import_lyrics_file_button")
+                    ) {
+                        Icon(Icons.Default.FileOpen, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Import File")
+                    }
+                    FilledTonalButton(
+                        onClick = onPasteLyricsClipboard,
+                        modifier = Modifier.weight(1f).testTag("paste_lyrics_clipboard_button")
+                    ) {
+                        Icon(Icons.Default.ContentPaste, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Paste Text")
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = newLineText,
+                        onValueChange = { newLineText = it },
+                        label = { Text("Add lyric line") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f).testTag("new_lyric_line_input")
+                    )
+                    Button(
+                        onClick = {
+                            if (newLineText.isNotBlank()) {
+                                onAddLyricLine(newLineText.trim())
+                                newLineText = ""
+                            }
+                        },
+                        modifier = Modifier.testTag("add_lyric_line_button")
+                    ) {
+                        Icon(Icons.Default.Add, null)
+                    }
+                }
+            }
+        }
+
+        // Tap-to-Sync Deck
+        Surface(color = StudioPanel, shape = MaterialTheme.shapes.medium) {
+            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Tap-to-Sync Deck", style = MaterialTheme.typography.titleSmall, color = PhosphorCyan)
+                    Text(formatMsShort(positionMs), style = MaterialTheme.typography.labelMedium, color = VuAmber)
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    TapSyncGranularity.entries.forEach { g ->
+                        FilterChip(
+                            selected = granularity == g,
+                            onClick = {
+                                granularity = g
+                                activeTokenIdx = 0
+                            },
+                            label = { Text(g.label) },
+                            modifier = Modifier.testTag("sync_mode_${g.name.lowercase()}")
+                        )
+                    }
+                }
+
+                if (activeLine != null) {
+                    Surface(color = StudioObsidian, shape = MaterialTheme.shapes.small) {
+                        Column(modifier = Modifier.fillMaxWidth().padding(8.dp)) {
+                            Text(
+                                text = "Line ${safeLineIdx + 1}/${lines.size}: ${activeLine.text.ifBlank { "<CLEAR>" }}",
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            val tokens = if (activeLine.syllables.isNotEmpty()) activeLine.syllables
+                            else activeLine.text.split(' ').filter { it.isNotEmpty() }.map {
+                                LyricSyllable("$it ", activeLine.startMs, activeLine.endMs, true)
+                            }
+                            if (granularity != TapSyncGranularity.LINE && tokens.isNotEmpty()) {
+                                val tIdx = activeTokenIdx.coerceIn(0, tokens.lastIndex)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState())
+                                        .padding(top = 6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    tokens.forEachIndexed { idx, syl ->
+                                        val isCur = idx == tIdx
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(4.dp))
+                                                .background(if (isCur) PhosphorCyan else StudioPanel)
+                                                .clickable { activeTokenIdx = idx }
+                                                .padding(horizontal = 6.dp, vertical = 4.dp)
+                                        ) {
+                                            Text(
+                                                text = syl.text.trim().ifBlank { "_" },
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = if (isCur) Color.Black else Color.White
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        Button(
+                            onClick = {
+                                onTapSyncMark(safeLineIdx, activeTokenIdx, granularity)
+                                val lineTokCount = if (granularity == TapSyncGranularity.LINE) 1
+                                else activeLine.syllables.size.coerceAtLeast(
+                                    activeLine.text.split(' ').count { it.isNotEmpty() }
+                                )
+                                if (granularity == TapSyncGranularity.LINE || activeTokenIdx + 1 >= lineTokCount) {
+                                    if (safeLineIdx + 1 < lines.size) {
+                                        activeLineIdx = safeLineIdx + 1
+                                        activeTokenIdx = 0
+                                    }
+                                } else {
+                                    activeTokenIdx++
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = PhosphorCyan, contentColor = Color.Black),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(54.dp)
+                                .testTag("tap_sync_button")
+                        ) {
+                            Icon(Icons.Default.TouchApp, null)
+                            Spacer(Modifier.width(6.dp))
+                            Text("TAP SYNC (${granularity.label})")
+                        }
+
+                        if (granularity == TapSyncGranularity.SYLLABLE) {
+                            OutlinedButton(
+                                onClick = { onSplitSyllables(activeLine.id) },
+                                modifier = Modifier.height(54.dp)
+                            ) {
+                                Text("Split Syl")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Editable Lyric Lines List
+        Surface(color = StudioPanel, shape = MaterialTheme.shapes.medium) {
+            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Lines (${lines.size})", style = MaterialTheme.typography.titleSmall)
+                lines.forEachIndexed { idx, line ->
+                    val isSelected = idx == safeLineIdx
+                    Surface(
+                        color = if (isSelected) StudioConsole else StudioObsidian,
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, if (isSelected) PhosphorCyan else StudioBorder, MaterialTheme.shapes.small)
+                            .clickable {
+                                activeLineIdx = idx
+                                activeTokenIdx = 0
+                                if (line.isTimed) onSeekMs(line.startMs)
+                            }
+                    ) {
+                        Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        text = if (line.isTimed) "${formatMsShort(line.startMs)} → ${formatMsShort(line.endMs)}" else "UNTIMED",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (line.isTimed) PhosphorCyan else VuAmber
+                                    )
+                                    if (line.hasEstimatedTiming) {
+                                        Text("ESTIMATED", style = MaterialTheme.typography.labelSmall, color = VuAmber)
+                                    }
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    // Cycle voice M/F/D/Default
+                                    FilterChip(
+                                        selected = line.voice != LyricVoice.DEFAULT,
+                                        onClick = {
+                                            val voices = LyricVoice.entries
+                                            val next = voices[(line.voice.ordinal + 1) % voices.size]
+                                            onUpdateLyricLine(line.copy(voice = next))
+                                        },
+                                        label = {
+                                            Text(
+                                                when (line.voice) {
+                                                    LyricVoice.DEFAULT -> "Std"
+                                                    LyricVoice.MALE -> "M:"
+                                                    LyricVoice.FEMALE -> "F:"
+                                                    LyricVoice.DUET -> "D:"
+                                                }
+                                            )
+                                        }
+                                    )
+                                    IconButton(onClick = { onDeleteLyricLine(line.id) }, modifier = Modifier.size(32.dp)) {
+                                        Icon(Icons.Default.Delete, contentDescription = "Delete line", tint = ClipCrimson, modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                            }
+                            if (isSelected) {
+                                OutlinedTextField(
+                                    value = line.text,
+                                    onValueChange = { updated -> onUpdateLyricLine(line.copy(text = updated)) },
+                                    singleLine = true,
+                                    label = { Text("Line Text") },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            } else {
+                                Text(
+                                    text = if (line.isClearLine) "<TIMED CLEAR>" else line.text,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    color = if (line.isClearLine) DuetMagenta else Color.White
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Auto Layout, Title Card, Countdown Dots & Font Settings
+        val cfg = project.lyricConfig
+        Surface(color = StudioPanel, shape = MaterialTheme.shapes.medium) {
+            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Auto Layout & Karaoke Styling", style = MaterialTheme.typography.titleSmall, color = SignalEmerald)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Title Card (${cfg.titleCardDurationMs}ms)", style = MaterialTheme.typography.bodyMedium)
+                    Switch(
+                        checked = cfg.titleCardEnabled,
+                        onCheckedChange = { onUpdateConfig(cfg.copy(titleCardEnabled = it)) }
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Countdown Dots (>${cfg.countdownThresholdMs}ms gap)", style = MaterialTheme.typography.bodyMedium)
+                    Switch(
+                        checked = cfg.countdownDotsEnabled,
+                        onCheckedChange = { onUpdateConfig(cfg.copy(countdownDotsEnabled = it)) }
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Lines/Page: ${cfg.linesPerPage}", style = MaterialTheme.typography.labelMedium, modifier = Modifier.width(110.dp))
+                    Slider(
+                        value = cfg.linesPerPage.toFloat(),
+                        onValueChange = { onUpdateConfig(cfg.copy(linesPerPage = it.roundToInt().coerceIn(2, 4))) },
+                        valueRange = 2f..4f,
+                        steps = 1,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box {
+                        OutlinedButton(onClick = { showFontMenu = true }) {
+                            Text("Font: ${cfg.fontOption.displayName}")
+                        }
+                        DropdownMenu(expanded = showFontMenu, onDismissRequest = { showFontMenu = false }) {
+                            StudioFontOption.entries.forEach { f ->
+                                DropdownMenuItem(
+                                    text = { Text(f.displayName) },
+                                    onClick = {
+                                        onUpdateConfig(cfg.copy(fontOption = f))
+                                        showFontMenu = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+                    Text("Size: ${cfg.fontSizePx}px", style = MaterialTheme.typography.labelMedium)
+                }
+                Slider(
+                    value = cfg.fontSizePx.toFloat(),
+                    onValueChange = { onUpdateConfig(cfg.copy(fontSizePx = it.roundToInt().coerceIn(12, 24))) },
+                    valueRange = 12f..24f
+                )
+            }
+        }
+    }
+}

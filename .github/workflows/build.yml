@@ -1,0 +1,321 @@
+name: Android Build & Release
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag name (e.g. v1.0.0). Leave empty to auto-generate."
+        required: false
+        default: ""
+        type: string
+      create_release:
+        description: "Publish a GitHub Release with apk-debug.apk and apk-release.apk"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+env:
+  MIN_SDK: "26"
+  TARGET_SDK: "28"
+  JAVA_VERSION: "21"
+
+jobs:
+  build:
+    name: Build APK & Test (minSdk 26 / targetSdk 28)
+    runs-on: ubuntu-latest
+    outputs:
+      version_name: ${{ steps.version.outputs.version_name }}
+      version_code: ${{ steps.version.outputs.version_code }}
+      release_tag: ${{ steps.version.outputs.release_tag }}
+      should_release: ${{ steps.version.outputs.should_release }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+
+      - name: Configure Android SDK Licenses
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=${SDK_ROOT}" >> "${GITHUB_ENV}"
+          echo "ANDROID_SDK_ROOT=${SDK_ROOT}" >> "${GITHUB_ENV}"
+
+          SDKMANAGER="${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+          if [ -x "${SDKMANAGER}" ]; then
+            set +o pipefail
+            yes | "${SDKMANAGER}" --licenses >/dev/null 2>&1 || true
+            set -o pipefail
+          fi
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: wrapper
+
+      - name: Prepare signing keystores
+        shell: bash
+        env:
+          SIGNING_KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          SIGNING_STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+
+          # Debug keystore required by debugConfig in app/build.gradle.kts
+          if [ ! -f "debug.keystore" ]; then
+            if [ -f "debug.keystore.base64" ]; then
+              base64 --decode debug.keystore.base64 > debug.keystore
+            else
+              keytool -genkeypair \
+                -keystore debug.keystore \
+                -storepass android \
+                -alias androiddebugkey \
+                -keypass android \
+                -keyalg RSA \
+                -keysize 2048 \
+                -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US" >/dev/null 2>&1
+            fi
+          fi
+
+          # Release keystore: use repository secrets if configured, otherwise generate an ephemeral key in RUNNER_TEMP
+          KEYSTORE_FILE="${RUNNER_TEMP}/my-upload-key.jks"
+          if [ -n "${SIGNING_KEYSTORE_BASE64}" ] && [ -n "${SIGNING_STORE_PASSWORD}" ] && [ -n "${SIGNING_KEY_PASSWORD}" ]; then
+            printf '%s' "${SIGNING_KEYSTORE_BASE64}" | base64 --decode > "${KEYSTORE_FILE}"
+            echo "KEYSTORE_PATH=${KEYSTORE_FILE}" >> "${GITHUB_ENV}"
+            echo "STORE_PASSWORD=${SIGNING_STORE_PASSWORD}" >> "${GITHUB_ENV}"
+            echo "KEY_PASSWORD=${SIGNING_KEY_PASSWORD}" >> "${GITHUB_ENV}"
+          else
+            FALLBACK_PASS="cdgstudio-ci-release-key"
+            echo "::add-mask::${FALLBACK_PASS}"
+            rm -f "${KEYSTORE_FILE}"
+            keytool -genkeypair \
+              -keystore "${KEYSTORE_FILE}" \
+              -storepass "${FALLBACK_PASS}" \
+              -alias upload \
+              -keypass "${FALLBACK_PASS}" \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=CD+G Editor Studio,OU=CI,O=CDGStudio,C=US" >/dev/null 2>&1
+            echo "KEYSTORE_PATH=${KEYSTORE_FILE}" >> "${GITHUB_ENV}"
+            echo "STORE_PASSWORD=${FALLBACK_PASS}" >> "${GITHUB_ENV}"
+            echo "KEY_PASSWORD=${FALLBACK_PASS}" >> "${GITHUB_ENV}"
+          fi
+
+      - name: Resolve version and release tag
+        id: version
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          REF_FULL: ${{ github.ref }}
+          RUN_NUMBER: ${{ github.run_number }}
+          INPUT_TAG: ${{ inputs.release_tag }}
+          INPUT_CREATE_RELEASE: ${{ inputs.create_release }}
+        run: |
+          set -euo pipefail
+
+          VERSION_CODE="${RUN_NUMBER}"
+          SHOULD_RELEASE="false"
+
+          if [[ "${REF_FULL}" == refs/tags/v* ]]; then
+            RELEASE_TAG="${REF_NAME}"
+            VERSION_NAME="${REF_NAME#v}"
+            SHOULD_RELEASE="true"
+          elif [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
+            if [ -n "${INPUT_TAG}" ]; then
+              RELEASE_TAG="${INPUT_TAG}"
+              VERSION_NAME="${INPUT_TAG#v}"
+            else
+              VERSION_NAME="1.0.${RUN_NUMBER}"
+              RELEASE_TAG="v${VERSION_NAME}"
+            fi
+            if [ "${INPUT_CREATE_RELEASE}" = "true" ]; then
+              SHOULD_RELEASE="true"
+            fi
+          elif [ "${EVENT_NAME}" = "push" ] && { [ "${REF_FULL}" = "refs/heads/main" ] || [ "${REF_FULL}" = "refs/heads/master" ]; }; then
+            VERSION_NAME="1.0.${RUN_NUMBER}"
+            RELEASE_TAG="v${VERSION_NAME}"
+            SHOULD_RELEASE="true"
+          else
+            VERSION_NAME="1.0.${RUN_NUMBER}-pr"
+            RELEASE_TAG="v${VERSION_NAME}"
+            SHOULD_RELEASE="false"
+          fi
+
+          {
+            echo "version_name=${VERSION_NAME}"
+            echo "version_code=${VERSION_CODE}"
+            echo "release_tag=${RELEASE_TAG}"
+            echo "should_release=${SHOULD_RELEASE}"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Run unit tests
+        shell: bash
+        env:
+          VERSION_CODE: ${{ steps.version.outputs.version_code }}
+          VERSION_NAME: ${{ steps.version.outputs.version_name }}
+        run: |
+          set -euo pipefail
+          if [ -f "./gradlew" ] && [ -f "gradle/wrapper/gradle-wrapper.jar" ]; then
+            chmod +x ./gradlew
+            GRADLE_CMD="./gradlew"
+          else
+            GRADLE_CMD="gradle"
+          fi
+          "${GRADLE_CMD}" :app:testDebugUnitTest \
+            -PminSdk="${MIN_SDK}" \
+            -PtargetSdk="${TARGET_SDK}" \
+            -PversionCode="${VERSION_CODE}" \
+            -PversionName="${VERSION_NAME}" \
+            --no-daemon
+
+      - name: Build apk-debug.apk and apk-release.apk
+        shell: bash
+        env:
+          VERSION_CODE: ${{ steps.version.outputs.version_code }}
+          VERSION_NAME: ${{ steps.version.outputs.version_name }}
+        run: |
+          set -euo pipefail
+          if [ -f "./gradlew" ] && [ -f "gradle/wrapper/gradle-wrapper.jar" ]; then
+            chmod +x ./gradlew
+            GRADLE_CMD="./gradlew"
+          else
+            GRADLE_CMD="gradle"
+          fi
+          "${GRADLE_CMD}" :app:assembleDebug :app:assembleRelease \
+            -PminSdk="${MIN_SDK}" \
+            -PtargetSdk="${TARGET_SDK}" \
+            -PversionCode="${VERSION_CODE}" \
+            -PversionName="${VERSION_NAME}" \
+            --no-daemon
+
+      - name: Prepare apk-debug.apk, apk-release.apk, and checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf dist
+          mkdir -p dist
+
+          DEBUG_APK="$(find app/build/outputs/apk/debug -maxdepth 2 -type f -name '*.apk' | head -n 1)"
+          RELEASE_APK="$(find app/build/outputs/apk/release -maxdepth 2 -type f -name '*.apk' | head -n 1)"
+
+          if [ -z "${DEBUG_APK}" ] || [ ! -s "${DEBUG_APK}" ]; then
+            echo "Error: Debug APK was not generated."
+            exit 1
+          fi
+
+          if [ -z "${RELEASE_APK}" ] || [ ! -s "${RELEASE_APK}" ]; then
+            echo "Error: Release APK was not generated."
+            exit 1
+          fi
+
+          cp "${DEBUG_APK}" "dist/apk-debug.apk"
+          cp "${RELEASE_APK}" "dist/apk-release.apk"
+
+          (cd dist && sha256sum apk-debug.apk apk-release.apk > SHA256SUMS.txt)
+          ls -lh dist/
+
+      - name: Upload apk-debug.apk artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: apk-debug
+          path: dist/apk-debug.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload apk-release.apk artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: apk-release
+          path: dist/apk-release.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload combined release package
+        uses: actions/upload-artifact@v4
+        with:
+          name: cdg-editor-studio-apks
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    name: Create GitHub Release
+    needs: build
+    if: needs.build.outputs.should_release == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download built APKs
+        uses: actions/download-artifact@v4
+        with:
+          name: cdg-editor-studio-apks
+          path: dist
+
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.build.outputs.release_tag }}
+          VERSION_NAME: ${{ needs.build.outputs.version_name }}
+        run: |
+          set -euo pipefail
+
+          NOTES="$(cat <<EOF
+          ## CD+G Editor Studio ${RELEASE_TAG}
+
+          - **Version**: ${VERSION_NAME}
+          - **Minimum SDK**: API ${MIN_SDK} (Android 8.0)
+          - **Target SDK**: API ${TARGET_SDK} (Android 9.0)
+          - **APKs**: \`apk-release.apk\` (signed release build) and \`apk-debug.apk\` (debug build), plus \`SHA256SUMS.txt\`
+          EOF
+          )"
+
+          if gh release view "${RELEASE_TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release upload "${RELEASE_TAG}" \
+              dist/apk-release.apk \
+              dist/apk-debug.apk \
+              dist/SHA256SUMS.txt \
+              --repo "${GITHUB_REPOSITORY}" \
+              --clobber
+          else
+            gh release create "${RELEASE_TAG}" \
+              dist/apk-release.apk \
+              dist/apk-debug.apk \
+              dist/SHA256SUMS.txt \
+              --repo "${GITHUB_REPOSITORY}" \
+              --target "${GITHUB_SHA}" \
+              --title "CD+G Editor Studio ${RELEASE_TAG}" \
+              --notes "${NOTES}" \
+              --generate-notes
+          fi

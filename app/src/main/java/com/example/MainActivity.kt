@@ -1,0 +1,735 @@
+package com.example
+
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Redo
+import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AudioFile
+import androidx.compose.material.icons.filled.Brush
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.FastForward
+import androidx.compose.material.icons.filled.FastRewind
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Lyrics
+import androidx.compose.material.icons.filled.Output
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.Timeline
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.ui.StudioTab
+import com.example.ui.StudioViewModel
+import com.example.ui.components.CdgMonitor
+import com.example.ui.screens.CanvasWorkspace
+import com.example.ui.screens.ExportWorkspace
+import com.example.ui.screens.LyricStudioWorkspace
+import com.example.ui.screens.LyricsImportPreviewDialog
+import com.example.ui.screens.StageModeScreen
+import com.example.ui.screens.TimelineWorkspace
+import com.example.ui.screens.ToolsWorkspace
+import com.example.ui.screens.formatMsShort
+import com.example.ui.theme.CdgStudioTheme
+import com.example.ui.theme.PhosphorCyan
+import com.example.ui.theme.StudioConsole
+import com.example.ui.theme.StudioPanel
+import com.example.ui.theme.VuAmber
+
+class MainActivity : ComponentActivity() {
+    private val viewModel: StudioViewModel by viewModels()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        handleIncomingIntent(intent)
+        setContent {
+            CdgStudioTheme {
+                StudioAppRoot(viewModel = viewModel)
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        if (intent == null) return
+        val action = intent.action ?: return
+        if (action == Intent.ACTION_VIEW) {
+            intent.data?.let { uri -> viewModel.openUri(uri) }
+        } else if (action == Intent.ACTION_SEND) {
+            val streamUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra(Intent.EXTRA_STREAM)
+            }
+            if (streamUri != null) {
+                viewModel.openUri(streamUri)
+            } else {
+                intent.getStringExtra(Intent.EXTRA_TEXT)?.let { sharedTxt ->
+                    viewModel.openSharedText(sharedTxt)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun StudioAppRoot(viewModel: StudioViewModel) {
+    val context = LocalContext.current
+    val project by viewModel.project.collectAsStateWithLifecycle()
+    val activeTab by viewModel.activeTab.collectAsStateWithLifecycle()
+    val compiled by viewModel.compiled.collectAsStateWithLifecycle()
+    val waveformPeaks by viewModel.waveformPeaks.collectAsStateWithLifecycle()
+    val onsetsMs by viewModel.onsetTimestampsMs.collectAsStateWithLifecycle()
+    val frameRev by viewModel.frameRevision.collectAsStateWithLifecycle()
+    val isPlaying by viewModel.playback.isPlaying.collectAsStateWithLifecycle()
+    val positionMs by viewModel.playback.positionMs.collectAsStateWithLifecycle()
+    val durationMs by viewModel.playback.durationMs.collectAsStateWithLifecycle()
+    val packetIndex by viewModel.currentPacketIndex.collectAsStateWithLifecycle()
+    val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
+    val showRecovery by viewModel.showCrashRecoveryBanner.collectAsStateWithLifecycle()
+    val canUndo by viewModel.canUndo.collectAsStateWithLifecycle()
+    val canRedo by viewModel.canRedo.collectAsStateWithLifecycle()
+
+    val canvasTool by viewModel.canvasTool.collectAsStateWithLifecycle()
+    val canvasColor by viewModel.canvasColorIndex.collectAsStateWithLifecycle()
+    val brushSize by viewModel.brushSize.collectAsStateWithLifecycle()
+    val showTileGrid by viewModel.showTileGrid.collectAsStateWithLifecycle()
+    val showSafeArea by viewModel.showSafeArea.collectAsStateWithLifecycle()
+    val canvasText by viewModel.canvasTextInput.collectAsStateWithLifecycle()
+    val canvasFont by viewModel.canvasFont.collectAsStateWithLifecycle()
+    val canvasFontSize by viewModel.canvasFontSize.collectAsStateWithLifecycle()
+    val hasCanvasDraft by viewModel.hasCanvasDraft.collectAsStateWithLifecycle()
+
+    val lyricsImportSession by viewModel.lyricsImportSession.collectAsStateWithLifecycle()
+    val isStageMode by viewModel.isStageMode.collectAsStateWithLifecycle()
+    val stageKey by viewModel.stageKeySemitones.collectAsStateWithLifecycle()
+    val stageTempo by viewModel.stageTempoPercent.collectAsStateWithLifecycle()
+    val stageCrt by viewModel.stageCrtScanlines.collectAsStateWithLifecycle()
+
+    if (isStageMode) {
+        StageModeScreen(
+            title = project.title,
+            artist = project.artist,
+            argbPixels = viewModel.frameArgb,
+            frameRevision = frameRev,
+            isPlaying = isPlaying,
+            positionMs = positionMs,
+            durationMs = durationMs,
+            keySemitones = stageKey,
+            tempoPercent = stageTempo,
+            crtScanlines = stageCrt,
+            onTogglePlay = viewModel.playback::togglePlayPause,
+            onSeekMs = viewModel::seekToMs,
+            onKeyChange = viewModel::setStageKey,
+            onTempoChange = viewModel::setStageTempo,
+            onToggleCrt = viewModel::toggleStageCrt,
+            onExitStageMode = { viewModel.setStageMode(false) }
+        )
+        return
+    }
+
+    val snackbarHostState = remember { SnackbarHostState() }
+    LaunchedEffect(statusMessage) {
+        statusMessage?.let {
+            snackbarHostState.showSnackbar(it)
+            viewModel.clearStatusMessage()
+        }
+    }
+
+    val openProjectDoc = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let { viewModel.openUri(it) }
+    }
+    val openAudioDoc = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let { viewModel.attachAudioUri(it) }
+    }
+    val openLyricsDoc = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let { viewModel.openLyricsUri(it) }
+    }
+
+    var showNewProjectDialog by remember { mutableStateOf(false) }
+
+    if (showNewProjectDialog) {
+        NewBlankProjectDialog(
+            onCreateBlank = { title, artist, durMs ->
+                showNewProjectDialog = false
+                viewModel.createNewProject(title, artist, durMs)
+            },
+            onLoadDemo = {
+                showNewProjectDialog = false
+                viewModel.loadDemoProject()
+            },
+            onDismiss = { showNewProjectDialog = false }
+        )
+    }
+
+    lyricsImportSession?.let { session ->
+        LyricsImportPreviewDialog(
+            session = session,
+            onChangeEncoding = viewModel::updateImportEncoding,
+            onChangeOffset = viewModel::updateImportOffset,
+            onConfirmReplace = { viewModel.confirmLyricsImport(replace = true) },
+            onConfirmAppend = { viewModel.confirmLyricsImport(replace = false) },
+            onDismiss = viewModel::dismissLyricsImport
+        )
+    }
+
+    val tabs = listOf(
+        StudioTab.TIMELINE to Icons.Default.Timeline,
+        StudioTab.CANVAS to Icons.Default.Brush,
+        StudioTab.LYRICS to Icons.Default.Lyrics,
+        StudioTab.TOOLS to Icons.Default.Build,
+        StudioTab.EXPORT to Icons.Default.Output
+    )
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val isWideScreen = maxWidth >= 720.dp
+
+        Scaffold(
+            modifier = Modifier.fillMaxSize(),
+            containerColor = MaterialTheme.colorScheme.background,
+            contentWindowInsets = WindowInsets.safeDrawing,
+            snackbarHost = { SnackbarHost(snackbarHostState) },
+            bottomBar = {
+                if (!isWideScreen) {
+                    NavigationBar(containerColor = StudioConsole) {
+                        tabs.forEach { (tab, icon) ->
+                            NavigationBarItem(
+                                selected = activeTab == tab,
+                                onClick = { viewModel.selectTab(tab) },
+                                icon = { Icon(icon, contentDescription = tab.label) },
+                                label = { Text(tab.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                modifier = Modifier.testTag("nav_${tab.name.lowercase()}")
+                            )
+                        }
+                    }
+                }
+            }
+        ) { innerPadding ->
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            ) {
+                if (isWideScreen) {
+                    NavigationRail(containerColor = StudioConsole) {
+                        tabs.forEach { (tab, icon) ->
+                            NavigationRailItem(
+                                selected = activeTab == tab,
+                                onClick = { viewModel.selectTab(tab) },
+                                icon = { Icon(icon, contentDescription = tab.label) },
+                                label = { Text(tab.label) },
+                                modifier = Modifier.testTag("rail_${tab.name.lowercase()}")
+                            )
+                        }
+                    }
+                }
+
+                Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                    // Header Bar
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(StudioConsole)
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = project.title,
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${formatMsShort(positionMs)} / ${formatMsShort(durationMs)} • Pkt $packetIndex/${compiled?.packets?.size ?: 0}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = PhosphorCyan
+                            )
+                        }
+                        Row {
+                            IconButton(onClick = { viewModel.undo() }, enabled = canUndo, modifier = Modifier.testTag("undo_button")) {
+                                Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo")
+                            }
+                            IconButton(onClick = { viewModel.redo() }, enabled = canRedo, modifier = Modifier.testTag("redo_button")) {
+                                Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo")
+                            }
+                            IconButton(onClick = { openProjectDoc.launch(arrayOf("*/*")) }, modifier = Modifier.testTag("open_file_button")) {
+                                Icon(Icons.Default.FolderOpen, contentDescription = "Open CDG/ZIP/Lyrics")
+                            }
+                            IconButton(onClick = { openAudioDoc.launch(arrayOf("audio/*")) }, modifier = Modifier.testTag("open_audio_button")) {
+                                Icon(Icons.Default.AudioFile, contentDescription = "Load Audio")
+                            }
+                            IconButton(onClick = { showNewProjectDialog = true }, modifier = Modifier.testTag("new_project_button")) {
+                                Icon(Icons.Default.Add, contentDescription = "New Blank Project")
+                            }
+                        }
+                    }
+
+                    if (showRecovery) {
+                        Surface(color = VuAmber.copy(alpha = 0.2f), modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text("Previous autosaved session found", style = MaterialTheme.typography.bodySmall)
+                                Row {
+                                    TextButton(onClick = { viewModel.dismissCrashRecovery() }) { Text("Dismiss") }
+                                    Button(onClick = { viewModel.restoreCrashSession() }) { Text("Recover") }
+                                }
+                            }
+                        }
+                    }
+
+                    // Split Layout on Wide Screens (Monitor left, Workspace right); Stacked on Compact
+                    if (isWideScreen) {
+                        Row(modifier = Modifier.weight(1f).fillMaxWidth().padding(8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Column(modifier = Modifier.weight(0.45f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                                    CdgMonitor(
+                                        argbPixels = viewModel.frameArgb,
+                                        frameRevision = frameRev,
+                                        showTileGrid = activeTab == StudioTab.CANVAS && showTileGrid,
+                                        showSafeArea = showSafeArea,
+                                        interactiveDrawing = activeTab == StudioTab.CANVAS,
+                                        onPixelTap = viewModel::onCanvasTap,
+                                        onDragStart = viewModel::onCanvasDragStart,
+                                        onDragMove = viewModel::onCanvasDragMove,
+                                        onDragEnd = viewModel::onCanvasDragEnd
+                                    )
+                                }
+                                TransportDeck(
+                                    isPlaying = isPlaying,
+                                    positionMs = positionMs,
+                                    durationMs = durationMs,
+                                    onSeekMs = viewModel::seekToMs,
+                                    onTogglePlay = viewModel.playback::togglePlayPause,
+                                    onStepPacket = viewModel::stepPacket
+                                )
+                            }
+                            Box(modifier = Modifier.weight(0.55f).fillMaxHeight()) {
+                                ActiveWorkspaceHost(
+                                    activeTab = activeTab,
+                                    viewModel = viewModel,
+                                    context = context,
+                                    onLaunchLyricsPicker = { openLyricsDoc.launch(arrayOf("*/*")) }
+                                )
+                            }
+                        }
+                    } else {
+                        Column(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier.fillMaxWidth().height(190.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    CdgMonitor(
+                                        argbPixels = viewModel.frameArgb,
+                                        frameRevision = frameRev,
+                                        showTileGrid = activeTab == StudioTab.CANVAS && showTileGrid,
+                                        showSafeArea = showSafeArea,
+                                        interactiveDrawing = activeTab == StudioTab.CANVAS,
+                                        onPixelTap = viewModel::onCanvasTap,
+                                        onDragStart = viewModel::onCanvasDragStart,
+                                        onDragMove = viewModel::onCanvasDragMove,
+                                        onDragEnd = viewModel::onCanvasDragEnd
+                                    )
+                                }
+                                TransportDeck(
+                                    isPlaying = isPlaying,
+                                    positionMs = positionMs,
+                                    durationMs = durationMs,
+                                    onSeekMs = viewModel::seekToMs,
+                                    onTogglePlay = viewModel.playback::togglePlayPause,
+                                    onStepPacket = viewModel::stepPacket
+                                )
+                            }
+                            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                                ActiveWorkspaceHost(
+                                    activeTab = activeTab,
+                                    viewModel = viewModel,
+                                    context = context,
+                                    onLaunchLyricsPicker = { openLyricsDoc.launch(arrayOf("*/*")) }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ActiveWorkspaceHost(
+    activeTab: StudioTab,
+    viewModel: StudioViewModel,
+    context: Context,
+    onLaunchLyricsPicker: () -> Unit
+) {
+    val project by viewModel.project.collectAsStateWithLifecycle()
+    val compiled by viewModel.compiled.collectAsStateWithLifecycle()
+    val waveformPeaks by viewModel.waveformPeaks.collectAsStateWithLifecycle()
+    val onsetsMs by viewModel.onsetTimestampsMs.collectAsStateWithLifecycle()
+    val positionMs by viewModel.playback.positionMs.collectAsStateWithLifecycle()
+    val durationMs by viewModel.playback.durationMs.collectAsStateWithLifecycle()
+    val canvasTool by viewModel.canvasTool.collectAsStateWithLifecycle()
+    val canvasColor by viewModel.canvasColorIndex.collectAsStateWithLifecycle()
+    val brushSize by viewModel.brushSize.collectAsStateWithLifecycle()
+    val showTileGrid by viewModel.showTileGrid.collectAsStateWithLifecycle()
+    val showSafeArea by viewModel.showSafeArea.collectAsStateWithLifecycle()
+    val canvasText by viewModel.canvasTextInput.collectAsStateWithLifecycle()
+    val canvasFont by viewModel.canvasFont.collectAsStateWithLifecycle()
+    val canvasFontSize by viewModel.canvasFontSize.collectAsStateWithLifecycle()
+    val hasCanvasDraft by viewModel.hasCanvasDraft.collectAsStateWithLifecycle()
+
+    when (activeTab) {
+        StudioTab.TIMELINE -> TimelineWorkspace(
+            project = project,
+            budgetReport = compiled?.budgetReport,
+            waveformPeaks = waveformPeaks,
+            onsetsMs = onsetsMs,
+            positionMs = positionMs,
+            durationMs = durationMs,
+            onSeekMs = viewModel::seekToMs,
+            onDragLyricLine = viewModel::moveLyricLine,
+            onDragGraphicLayer = viewModel::moveGraphicLayer,
+            onDragPaletteEvent = viewModel::movePaletteEvent,
+            onDragClearEvent = viewModel::moveClearEvent,
+            onAddClearAtPlayhead = viewModel::addClearAtPlayhead,
+            onDeleteClear = viewModel::deleteClearEvent,
+            onToggleOverwriteOriginal = viewModel::toggleAllowOverwriteOriginal,
+            onOpenPacketInspectorAt = { pkt ->
+                viewModel.seekToPacket(pkt)
+                viewModel.selectTab(StudioTab.TOOLS)
+            },
+            modifier = Modifier.fillMaxSize()
+        )
+        StudioTab.CANVAS -> CanvasWorkspace(
+            project = project,
+            activeTool = canvasTool,
+            activeColorIndex = canvasColor,
+            brushSize = brushSize,
+            showTileGrid = showTileGrid,
+            showSafeArea = showSafeArea,
+            canvasTextInput = canvasText,
+            canvasFont = canvasFont,
+            canvasFontSize = canvasFontSize,
+            hasActiveCanvasDraft = hasCanvasDraft,
+            onSelectTool = viewModel::setCanvasTool,
+            onSelectColor = viewModel::setCanvasColor,
+            onBrushSizeChange = viewModel::setBrushSize,
+            onToggleTileGrid = viewModel::toggleTileGrid,
+            onToggleSafeArea = viewModel::toggleSafeArea,
+            onCanvasTextChange = viewModel::setCanvasText,
+            onCanvasFontChange = viewModel::setCanvasFont,
+            onCanvasFontSizeChange = viewModel::setCanvasFontSize,
+            onCommitCanvasLayer = viewModel::commitCanvasLayer,
+            onDiscardCanvasDraft = viewModel::discardCanvasDraft,
+            onUpdatePaletteColor = viewModel::updatePaletteColor,
+            onAddPaletteFadeOrCycle = viewModel::addPaletteFadeOrCycle,
+            modifier = Modifier.fillMaxSize()
+        )
+        StudioTab.LYRICS -> LyricStudioWorkspace(
+            project = project,
+            positionMs = positionMs,
+            onImportLyricsFile = onLaunchLyricsPicker,
+            onPasteLyricsClipboard = {
+                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                val txt = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
+                if (txt.isNullOrBlank()) {
+                    viewModel.postStatus("Clipboard is empty")
+                } else {
+                    viewModel.startLyricsImportPreview(txt.toByteArray(Charsets.UTF_8), "clipboard.txt")
+                }
+            },
+            onAddLyricLine = viewModel::addLyricLine,
+            onUpdateLyricLine = viewModel::updateLyricLine,
+            onDeleteLyricLine = viewModel::deleteLyricLine,
+            onTapSyncMark = viewModel::tapSyncMark,
+            onSplitSyllables = viewModel::splitLineIntoSyllables,
+            onUpdateConfig = viewModel::updateLyricConfig,
+            onSeekMs = viewModel::seekToMs,
+            modifier = Modifier.fillMaxSize()
+        )
+        StudioTab.TOOLS -> {
+            val doctorReport by viewModel.doctorReport.collectAsStateWithLifecycle()
+            val photoPreview by viewModel.photoPreview.collectAsStateWithLifecycle()
+            val photoCrop by viewModel.photoCropMode.collectAsStateWithLifecycle()
+            val photoDither by viewModel.photoDitherMode.collectAsStateWithLifecycle()
+            val photoTrans by viewModel.photoTransition.collectAsStateWithLifecycle()
+            val batchPairs by viewModel.batchPairs.collectAsStateWithLifecycle()
+            val batchProgress by viewModel.batchProgress.collectAsStateWithLifecycle()
+            val currentPacket by viewModel.currentPacketIndex.collectAsStateWithLifecycle()
+
+            val batchFolderPicker = rememberLauncherForActivityResult(
+                ActivityResultContracts.OpenDocumentTree()
+            ) { uri ->
+                uri?.let { viewModel.selectBatchFolder(it) }
+            }
+
+            ToolsWorkspace(
+                packets = compiled?.packets ?: emptyList(),
+                currentPacketIndex = currentPacket,
+                budgetReport = compiled?.budgetReport,
+                doctorReport = doctorReport,
+                onsetCount = onsetsMs.size,
+                photoPreview = photoPreview,
+                photoCropMode = photoCrop,
+                photoDitherMode = photoDither,
+                photoTransition = photoTrans,
+                batchFolderPairs = batchPairs,
+                batchProgress = batchProgress,
+                onLaunchStageMode = { viewModel.setStageMode(true) },
+                onPickPhotoUri = viewModel::loadPhotoForConversion,
+                onPhotoOptionsChange = viewModel::updatePhotoOptions,
+                onApplyPhotoToTimeline = viewModel::applyPhotoToTimeline,
+                onRunSmartSnap = viewModel::runSmartSnap,
+                onRunDoctorScan = viewModel::runDoctorScan,
+                onDoctorRepair = viewModel::runDoctorRepair,
+                onShiftSyncMs = viewModel::shiftSyncMs,
+                onSelectPacketIndex = viewModel::seekToPacket,
+                onSavePacketEdit = viewModel::savePacketOverride,
+                onPickBatchFolder = { batchFolderPicker.launch(null) },
+                onRunBatch = viewModel::runBatchMaker,
+                onCancelBatch = viewModel::cancelBatchMaker,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+        StudioTab.EXPORT -> {
+            val exportState by viewModel.exportState.collectAsStateWithLifecycle()
+            val mp4Resolution by viewModel.mp4Resolution.collectAsStateWithLifecycle()
+            val mp4AspectRatio by viewModel.mp4AspectRatio.collectAsStateWithLifecycle()
+            val mp4FrameRatePreset by viewModel.mp4FrameRatePreset.collectAsStateWithLifecycle()
+            val mp4CustomFpsText by viewModel.mp4CustomFpsText.collectAsStateWithLifecycle()
+            val safeTitle = project.title.replace(Regex("""[^a-zA-Z0-9._ -]"""), "_").ifBlank { "karaoke" }
+
+            val saveCdg = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+                uri?.let { viewModel.exportCdg(it) }
+            }
+            val saveZip = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+                uri?.let { viewModel.exportZip(it) }
+            }
+            val savePng = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/png")) { uri ->
+                uri?.let { viewModel.exportPngFrame(it) }
+            }
+            val saveLrc = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+                uri?.let { viewModel.exportLrc(it, enhanced = false) }
+            }
+            val saveEnhancedLrc = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+                uri?.let { viewModel.exportLrc(it, enhanced = true) }
+            }
+            val saveMp4 = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("video/mp4")) { uri ->
+                uri?.let { viewModel.exportMp4(it) }
+            }
+            val saveBinCueFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+                uri?.let { viewModel.exportBinCueToFolder(it) }
+            }
+
+            ExportWorkspace(
+                project = project,
+                packetCount = compiled?.packets?.size ?: 0,
+                exportState = exportState,
+                mp4Resolution = mp4Resolution,
+                mp4AspectRatio = mp4AspectRatio,
+                mp4FrameRatePreset = mp4FrameRatePreset,
+                mp4CustomFpsText = mp4CustomFpsText,
+                onSelectMp4Resolution = viewModel::setMp4Resolution,
+                onSelectMp4AspectRatio = viewModel::setMp4AspectRatio,
+                onSelectMp4FrameRatePreset = viewModel::setMp4FrameRatePreset,
+                onChangeMp4CustomFpsText = viewModel::setMp4CustomFpsText,
+                onExportCdg = { saveCdg.launch("$safeTitle.cdg") },
+                onExportZip = { saveZip.launch("$safeTitle.zip") },
+                onExportPng = { savePng.launch("$safeTitle.png") },
+                onExportLrc = { enhanced ->
+                    if (enhanced) saveEnhancedLrc.launch("${safeTitle}_enhanced.lrc")
+                    else saveLrc.launch("$safeTitle.lrc")
+                },
+                onExportMp4 = { saveMp4.launch("${safeTitle}_${mp4Resolution.label}_${mp4AspectRatio.fileTag}.mp4") },
+                onExportBinCue = { saveBinCueFolder.launch(null) },
+                onCancelExport = viewModel::cancelExport,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+    }
+}
+
+@Composable
+private fun TransportDeck(
+    isPlaying: Boolean,
+    positionMs: Long,
+    durationMs: Long,
+    onSeekMs: (Long) -> Unit,
+    onTogglePlay: () -> Unit,
+    onStepPacket: (Int) -> Unit
+) {
+    Surface(color = StudioPanel, shape = MaterialTheme.shapes.medium, modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)) {
+            Slider(
+                value = if (durationMs > 0) positionMs.toFloat() / durationMs.toFloat() else 0f,
+                onValueChange = { onSeekMs((it * durationMs).toLong()) },
+                modifier = Modifier.height(28.dp).testTag("preview_scrubber")
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = { onStepPacket(-10) }, modifier = Modifier.testTag("step_back_10")) {
+                    Icon(Icons.Default.FastRewind, contentDescription = "Step -10 packets")
+                }
+                IconButton(onClick = { onStepPacket(-1) }, modifier = Modifier.testTag("step_back_1")) {
+                    Icon(Icons.Default.SkipPrevious, contentDescription = "Step -1 packet")
+                }
+                FilledTonalButton(onClick = onTogglePlay, modifier = Modifier.testTag("play_pause_button")) {
+                    Icon(if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, contentDescription = null)
+                    Spacer(Modifier.width(4.dp))
+                    Text(if (isPlaying) "Pause" else "Play")
+                }
+                IconButton(onClick = { onStepPacket(1) }, modifier = Modifier.testTag("step_fwd_1")) {
+                    Icon(Icons.Default.SkipNext, contentDescription = "Step +1 packet")
+                }
+                IconButton(onClick = { onStepPacket(10) }, modifier = Modifier.testTag("step_fwd_10")) {
+                    Icon(Icons.Default.FastForward, contentDescription = "Step +10 packets")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NewBlankProjectDialog(
+    onCreateBlank: (title: String, artist: String, durationMs: Long) -> Unit,
+    onLoadDemo: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    var title by remember { mutableStateOf("Untitled Project") }
+    var artist by remember { mutableStateOf("") }
+    var durationMs by remember { mutableLongStateOf(30_000L) }
+    val presets = listOf(30_000L to "30s", 60_000L to "1m", 180_000L to "3m", 240_000L to "4m")
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("New Blank Project") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    label = { Text("Track Title") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("new_project_title_input")
+                )
+                OutlinedTextField(
+                    value = artist,
+                    onValueChange = { artist = it },
+                    label = { Text("Artist (optional)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("new_project_artist_input")
+                )
+                Text("Default Timeline Length", style = MaterialTheme.typography.labelSmall)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    presets.forEach { (ms, label) ->
+                        FilterChip(
+                            selected = durationMs == ms,
+                            onClick = { durationMs = ms },
+                            label = { Text(label) }
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onCreateBlank(title, artist, durationMs) },
+                modifier = Modifier.testTag("confirm_new_blank_button")
+            ) {
+                Text("Create Blank")
+            }
+        },
+        dismissButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedButton(
+                    onClick = onLoadDemo,
+                    modifier = Modifier.testTag("dialog_load_demo_button")
+                ) {
+                    Text("Load Demo")
+                }
+                TextButton(onClick = onDismiss) {
+                    Text("Cancel")
+                }
+            }
+        }
+    )
+}
