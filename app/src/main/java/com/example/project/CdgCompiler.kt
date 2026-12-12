@@ -480,6 +480,7 @@ object CdgCompiler {
                     )
 
                     // Smooth XOR wipe per syllable, covering only newly sung pixels in each step
+                    val stepMask = BooleanArray(CdgConstants.PIXEL_COUNT)
                     for (ps in placedSyllables) {
                         val widthPx = (ps.endX - ps.startX).coerceAtLeast(1)
                         val durMs = (ps.endMs - ps.startMs).coerceAtLeast(40L)
@@ -490,7 +491,7 @@ object CdgCompiler {
                                 ps.startX + ((widthPx * step) / numSteps)
                             }
                             if (currX > prevX) {
-                                val stepMask = BooleanArray(CdgConstants.PIXEL_COUNT)
+                                stepMask.fill(false)
                                 var any = false
                                 for (row in ps.minRow..ps.maxRow) {
                                     val y0 = row * CdgConstants.TILE_HEIGHT
