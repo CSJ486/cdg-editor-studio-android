@@ -151,6 +151,10 @@ object ProjectSerializer {
             put("titleCardEnabled", cfg.titleCardEnabled)
             put("titleCardDurationMs", cfg.titleCardDurationMs)
             put("linesPerPage", cfg.linesPerPage)
+            put("displayMode", cfg.displayMode.name)
+            put("rollingReplaceDelayMs", cfg.rollingReplaceDelayMs)
+            put("textAlignment", cfg.textAlignment.name)
+            put("wipeStyle", cfg.wipeStyle.name)
             put("countdownDotsEnabled", cfg.countdownDotsEnabled)
             put("countdownThresholdMs", cfg.countdownThresholdMs)
             put("fontOption", cfg.fontOption.name)
@@ -299,7 +303,17 @@ object ProjectSerializer {
             LyricDisplayConfig(
                 titleCardEnabled = cfgObj.optBoolean("titleCardEnabled", true),
                 titleCardDurationMs = cfgObj.optLong("titleCardDurationMs", 2800L),
-                linesPerPage = cfgObj.optInt("linesPerPage", 3),
+                linesPerPage = cfgObj.optInt("linesPerPage", 2).coerceIn(2, 4),
+                displayMode = runCatching {
+                    LyricDisplayMode.valueOf(cfgObj.optString("displayMode"))
+                }.getOrDefault(LyricDisplayMode.ROLLING_SWAP),
+                rollingReplaceDelayMs = cfgObj.optLong("rollingReplaceDelayMs", 180L).coerceIn(0L, 1200L),
+                textAlignment = runCatching {
+                    LyricTextAlignment.valueOf(cfgObj.optString("textAlignment"))
+                }.getOrDefault(LyricTextAlignment.CENTER),
+                wipeStyle = runCatching {
+                    LyricWipeStyle.valueOf(cfgObj.optString("wipeStyle"))
+                }.getOrDefault(LyricWipeStyle.SMOOTH_PIXEL),
                 countdownDotsEnabled = cfgObj.optBoolean("countdownDotsEnabled", true),
                 countdownThresholdMs = cfgObj.optLong("countdownThresholdMs", 4500L),
                 fontOption = runCatching {

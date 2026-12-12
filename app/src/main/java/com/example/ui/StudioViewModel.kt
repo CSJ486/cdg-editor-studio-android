@@ -631,6 +631,45 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         renderMonitorFrame(_currentPacketIndex.value)
     }
 
+    fun canvasFillSafeArea() {
+        val buf = ensureCanvasDraft()
+        CanvasToolEngine.fillSafeArea(buf, _canvasColorIndex.value)
+        renderMonitorFrame(_currentPacketIndex.value)
+    }
+
+    fun canvasStampRetroFrame() {
+        val buf = ensureCanvasDraft()
+        val primary = _canvasColorIndex.value
+        val accent = ((primary + 1) % 16).let { if (it == 0) 2 else it }
+        CanvasToolEngine.drawRetroFrame(buf, primaryColor = primary, accentColor = accent)
+        renderMonitorFrame(_currentPacketIndex.value)
+    }
+
+    fun canvasFlipHorizontal() {
+        val buf = ensureCanvasDraft()
+        CanvasToolEngine.flipHorizontal(buf)
+        renderMonitorFrame(_currentPacketIndex.value)
+    }
+
+    fun canvasFlipVertical() {
+        val buf = ensureCanvasDraft()
+        CanvasToolEngine.flipVertical(buf)
+        renderMonitorFrame(_currentPacketIndex.value)
+    }
+
+    fun canvasInvertColors() {
+        val buf = ensureCanvasDraft()
+        CanvasToolEngine.invertColors(buf)
+        renderMonitorFrame(_currentPacketIndex.value)
+    }
+
+    fun deleteGraphicLayer(id: String) {
+        updateProject { proj ->
+            proj.copy(graphicLayers = proj.graphicLayers.filterNot { it.id == id })
+        }
+        _statusMessage.value = "Removed graphic layer"
+    }
+
     fun updatePaletteColor(index: Int, color: CdgColor) {
         updateProject { proj ->
             val nextPal = proj.palette.toMutableList()
@@ -765,6 +804,59 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun updateLyricConfig(cfg: LyricDisplayConfig) {
         updateProject { it.copy(lyricConfig = cfg) }
+    }
+
+    fun addClearLineAtPlayhead() {
+        val tMs = playback.positionMs.value
+        val clearLine = LyricLine(
+            id = UUID.randomUUID().toString(),
+            text = "",
+            startMs = tMs,
+            endMs = tMs + 100L,
+            syllables = emptyList(),
+            isTimed = true
+        )
+        updateProject { proj ->
+            val merged = (proj.lyricLines + clearLine).sortedBy { if (it.isTimed) it.startMs else Long.MAX_VALUE }
+            proj.copy(lyricLines = merged)
+        }
+        _statusMessage.value = "Inserted lyric clear break at ${com.example.ui.screens.formatMsShort(tMs)}"
+    }
+
+    fun autoTimeUntimedLyrics() {
+        val proj = _project.value
+        val untimedIndices = proj.lyricLines.mapIndexedNotNull { idx, line ->
+            if (!line.isTimed && !line.isClearLine) idx else null
+        }
+        if (untimedIndices.isEmpty()) {
+            _statusMessage.value = "All lyric lines are already timed"
+            return
+        }
+        val titleOffset = if (proj.lyricConfig.titleCardEnabled) proj.lyricConfig.titleCardDurationMs + 600L else 1000L
+        val lastTimedEnd = proj.lyricLines.filter { it.isTimed && !it.isClearLine }.maxOfOrNull { it.endMs }
+        val startBase = maxOf(titleOffset, (lastTimedEnd ?: 0L) + 400L)
+        val totalDuration = maxOf(proj.durationMs, playback.durationMs.value, startBase + untimedIndices.size * 2600L)
+        val availableMs = (totalDuration - startBase - 600L).coerceAtLeast(untimedIndices.size * 1200L)
+        val slotMs = (availableMs / untimedIndices.size).coerceIn(1400L, 4200L)
+        val singMs = (slotMs * 0.85).toLong().coerceAtLeast(900L)
+
+        updateProject { current ->
+            val mutable = current.lyricLines.toMutableList()
+            untimedIndices.forEachIndexed { order, lineIdx ->
+                val line = mutable[lineIdx]
+                val s = startBase + order * slotMs
+                val e = s + singMs
+                mutable[lineIdx] = line.copy(
+                    startMs = s,
+                    endMs = e,
+                    syllables = LyricParsers.estimateWordSyllables(line.text, s, e),
+                    isTimed = true
+                )
+            }
+            val newDur = maxOf(current.durationMs, (mutable.maxOfOrNull { it.endMs } ?: 0L) + 1500L)
+            current.copy(lyricLines = mutable, durationMs = newDur)
+        }
+        _statusMessage.value = "Auto-timed ${untimedIndices.size} untimed lyric line(s)"
     }
 
     fun splitLineIntoSyllables(lineId: String) {

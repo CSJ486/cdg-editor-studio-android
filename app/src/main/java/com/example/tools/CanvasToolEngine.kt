@@ -200,4 +200,68 @@ object CanvasToolEngine {
             }
         }
     }
+
+    fun fillSafeArea(buffer: ByteArray, colorIndex: Int) {
+        val c = (colorIndex and 0x0F).toByte()
+        for (y in CdgConstants.SAFE_TOP until CdgConstants.SAFE_BOTTOM) {
+            val rowOff = y * CdgConstants.SCREEN_WIDTH
+            buffer.fill(c, rowOff + CdgConstants.SAFE_LEFT, rowOff + CdgConstants.SAFE_RIGHT)
+        }
+    }
+
+    fun drawRetroFrame(buffer: ByteArray, primaryColor: Int, accentColor: Int) {
+        val left = CdgConstants.SAFE_LEFT + 4
+        val right = CdgConstants.SAFE_RIGHT - 5
+        val top = CdgConstants.SAFE_TOP + 4
+        val bottom = CdgConstants.SAFE_BOTTOM - 5
+        drawRect(buffer, left, top, right, bottom, primaryColor, filled = false, brushSize = 2)
+        drawRect(buffer, left + 5, top + 5, right - 5, bottom - 5, accentColor, filled = false, brushSize = 1)
+        // Retro corner diamond accents
+        drawRect(buffer, left - 1, top - 1, left + 7, top + 7, accentColor, filled = true)
+        drawRect(buffer, right - 7, top - 1, right + 1, top + 7, accentColor, filled = true)
+        drawRect(buffer, left - 1, bottom - 7, left + 7, bottom + 1, accentColor, filled = true)
+        drawRect(buffer, right - 7, bottom - 7, right + 1, bottom + 1, accentColor, filled = true)
+    }
+
+    fun flipHorizontal(buffer: ByteArray) {
+        val left = CdgConstants.SAFE_LEFT
+        val right = CdgConstants.SAFE_RIGHT - 1
+        val mid = (right - left + 1) / 2
+        for (y in CdgConstants.SAFE_TOP until CdgConstants.SAFE_BOTTOM) {
+            val rowOff = y * CdgConstants.SCREEN_WIDTH
+            for (dx in 0 until mid) {
+                val i1 = rowOff + left + dx
+                val i2 = rowOff + right - dx
+                val tmp = buffer[i1]
+                buffer[i1] = buffer[i2]
+                buffer[i2] = tmp
+            }
+        }
+    }
+
+    fun flipVertical(buffer: ByteArray) {
+        val top = CdgConstants.SAFE_TOP
+        val bottom = CdgConstants.SAFE_BOTTOM - 1
+        val mid = (bottom - top + 1) / 2
+        for (dy in 0 until mid) {
+            val row1 = (top + dy) * CdgConstants.SCREEN_WIDTH
+            val row2 = (bottom - dy) * CdgConstants.SCREEN_WIDTH
+            for (x in CdgConstants.SAFE_LEFT until CdgConstants.SAFE_RIGHT) {
+                val tmp = buffer[row1 + x]
+                buffer[row1 + x] = buffer[row2 + x]
+                buffer[row2 + x] = tmp
+            }
+        }
+    }
+
+    fun invertColors(buffer: ByteArray) {
+        for (y in CdgConstants.SAFE_TOP until CdgConstants.SAFE_BOTTOM) {
+            val rowOff = y * CdgConstants.SCREEN_WIDTH
+            for (x in CdgConstants.SAFE_LEFT until CdgConstants.SAFE_RIGHT) {
+                val idx = rowOff + x
+                val cur = buffer[idx].toInt() and 0x0F
+                buffer[idx] = (15 - cur).toByte()
+            }
+        }
+    }
 }

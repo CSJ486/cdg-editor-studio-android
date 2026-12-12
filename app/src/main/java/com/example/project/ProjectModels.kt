@@ -67,10 +67,30 @@ data class RawPacketOverride(
     val packet: CdgPacket
 )
 
+enum class LyricDisplayMode(val label: String) {
+    ROLLING_SWAP("Rolling Swap"),
+    FULL_PAGE("Page Clear")
+}
+
+enum class LyricTextAlignment(val label: String) {
+    LEFT("Left"),
+    CENTER("Center"),
+    RIGHT("Right")
+}
+
+enum class LyricWipeStyle(val label: String) {
+    SMOOTH_PIXEL("Smooth Wipe"),
+    SYLLABLE_SNAP("Word Snap")
+}
+
 data class LyricDisplayConfig(
     val titleCardEnabled: Boolean = true,
     val titleCardDurationMs: Long = 2800L,
-    val linesPerPage: Int = 3,
+    val linesPerPage: Int = 2,
+    val displayMode: LyricDisplayMode = LyricDisplayMode.ROLLING_SWAP,
+    val rollingReplaceDelayMs: Long = 180L,
+    val textAlignment: LyricTextAlignment = LyricTextAlignment.CENTER,
+    val wipeStyle: LyricWipeStyle = LyricWipeStyle.SMOOTH_PIXEL,
     val countdownDotsEnabled: Boolean = true,
     val countdownThresholdMs: Long = 4500L,
     val fontOption: StudioFontOption = StudioFontOption.SPACE_GROTESK,

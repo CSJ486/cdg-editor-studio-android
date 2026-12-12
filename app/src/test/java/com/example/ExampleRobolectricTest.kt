@@ -32,6 +32,28 @@ class ExampleRobolectricTest {
     }
 
     @Test
+    fun `project serializer preserves rolling lyric sync configuration`() {
+        val original = com.example.project.CdgProject(
+            title = "Lollipop",
+            lyricConfig = com.example.project.LyricDisplayConfig(
+                linesPerPage = 3,
+                displayMode = com.example.project.LyricDisplayMode.ROLLING_SWAP,
+                rollingReplaceDelayMs = 240L,
+                textAlignment = com.example.project.LyricTextAlignment.LEFT,
+                wipeStyle = com.example.project.LyricWipeStyle.SYLLABLE_SNAP
+            )
+        )
+        val restored = com.example.project.ProjectSerializer.fromJson(
+            com.example.project.ProjectSerializer.toJson(original)
+        )
+        assertEquals(3, restored.lyricConfig.linesPerPage)
+        assertEquals(com.example.project.LyricDisplayMode.ROLLING_SWAP, restored.lyricConfig.displayMode)
+        assertEquals(240L, restored.lyricConfig.rollingReplaceDelayMs)
+        assertEquals(com.example.project.LyricTextAlignment.LEFT, restored.lyricConfig.textAlignment)
+        assertEquals(com.example.project.LyricWipeStyle.SYLLABLE_SNAP, restored.lyricConfig.wipeStyle)
+    }
+
+    @Test
     fun `studio launches blank without message card and supports demo load new blank and tab switches`() {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("cdg_monitor_canvas").assertExists()
@@ -56,7 +78,12 @@ class ExampleRobolectricTest {
 
         composeRule.onNodeWithTag("nav_canvas").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("commit_canvas_layer_button").assertExists()
+        composeRule.onNodeWithTag("canvas_scan_speed_card").assertExists()
+        composeRule.onNodeWithTag("canvas_scan_speed_4x").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("canvas_scan_speed_badge").assertTextEquals("4x • Fast Visual Scan")
+        composeRule.onNodeWithTag("canvas_scan_speed_slider").assertExists()
+        composeRule.onNodeWithTag("commit_canvas_layer_button").performScrollTo().assertExists()
 
         // Verify expandable custom scan speed controls in transport deck
         composeRule.onNodeWithTag("scan_speed_toggle_button").performClick()
@@ -70,6 +97,14 @@ class ExampleRobolectricTest {
 
         composeRule.onNodeWithTag("nav_lyrics").performClick()
         composeRule.waitForIdle()
+        composeRule.onNodeWithTag("lyric_lines_2").performScrollTo().assertExists()
+        composeRule.onNodeWithTag("lyric_lines_3").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("lyric_lines_4").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("lyric_lines_2").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("lyric_mode_rolling_swap").performScrollTo().assertExists()
         composeRule.onNodeWithTag("add_lyric_line_button").performScrollTo().assertExists()
         composeRule.onNodeWithTag("new_lyric_line_input").performScrollTo().performTextInput("Hello Karaoke")
         composeRule.onNodeWithTag("add_lyric_line_button").performScrollTo().performClick()

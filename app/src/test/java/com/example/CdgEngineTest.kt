@@ -12,7 +12,12 @@ import com.example.project.BitmapFont5x7Rasterizer
 import com.example.project.CdgCompiler
 import com.example.project.CdgProject
 import com.example.project.ClearEvent
+import com.example.project.LyricDisplayConfig
+import com.example.project.LyricDisplayMode
+import com.example.project.LyricTextAlignment
+import com.example.project.LyricWipeStyle
 import com.example.project.SourceMode
+import com.example.tools.CanvasToolEngine
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -281,5 +286,198 @@ class CdgEngineTest {
         // At 2.5s (well before the 7.0s graphic layer), color 7 must NOT appear as glitch artifacts
         val glitchPixels = dec.pixels.count { (it.toInt() and 0x0F) == 7 }
         assertEquals(0, glitchPixels)
+    }
+
+    @Test
+    fun `two line rolling swap replaces finished slot in place while keeping other line on screen`() {
+        val cfg = LyricDisplayConfig(
+            titleCardEnabled = false,
+            countdownDotsEnabled = false,
+            linesPerPage = 2,
+            displayMode = LyricDisplayMode.ROLLING_SWAP,
+            rollingReplaceDelayMs = 150L,
+            fontSizePx = 14
+        )
+        val proj = CdgProject(
+            title = "Lollipop",
+            durationMs = 12_000L,
+            lyricConfig = cfg,
+            lyricLines = listOf(
+                LyricLine(id = "l1", text = "LOLLIPOP LOLLIPOP", startMs = 2000L, endMs = 3500L, isTimed = true),
+                LyricLine(id = "l2", text = "OH LOLI LOLI", startMs = 4000L, endMs = 5500L, isTimed = true),
+                LyricLine(id = "l3", text = "LOLLIPOP POP", startMs = 6000L, endMs = 7500L, isTimed = true),
+                LyricLine(id = "l4", text = "OH LOLI BABY", startMs = 8000L, endMs = 9500L, isTimed = true)
+            )
+        )
+        val compiled = CdgCompiler.compile(proj, BitmapFont5x7Rasterizer)
+
+        fun decodeAtMs(ms: Long): ByteArray {
+            val dec = CdgDecoder()
+            val limit = CdgCompiler.msToPacket(ms).coerceIn(0, compiled.packets.size)
+            for (i in 0 until limit) dec.processPacket(compiled.packets[i])
+            return dec.pixels
+        }
+
+        fun countColorInBand(pixels: ByteArray, yStart: Int, yEnd: Int, color: Int): Int {
+            var count = 0
+            for (y in yStart until yEnd) {
+                val off = y * CdgConstants.SCREEN_WIDTH
+                for (x in CdgConstants.SAFE_LEFT until CdgConstants.SAFE_RIGHT) {
+                    if ((pixels[off + x].toInt() and 0x0F) == color) count++
+                }
+            }
+            return count
+        }
+
+        val midY = (CdgConstants.SAFE_TOP + CdgConstants.SAFE_BOTTOM) / 2
+
+        // At 1.95s (just before line 1 starts), both slot 0 and slot 1 are pre-drawn in unsung color (1)
+        val atStart = decodeAtMs(1950L)
+        assertTrue(countColorInBand(atStart, CdgConstants.SAFE_TOP, midY, cfg.defaultUnsungColor) > 20)
+        assertTrue(countColorInBand(atStart, midY, CdgConstants.SAFE_BOTTOM, cfg.defaultUnsungColor) > 20)
+
+        // At 4.7s (line 0 finished at 3.5s and swapped in-place to line 2; line 1 is mid-singing)
+        val afterFirstSwap = decodeAtMs(4700L)
+        val topUnsung = countColorInBand(afterFirstSwap, CdgConstants.SAFE_TOP, midY, cfg.defaultUnsungColor)
+        val topSung = countColorInBand(afterFirstSwap, CdgConstants.SAFE_TOP, midY, cfg.defaultSungColor)
+        val botSung = countColorInBand(afterFirstSwap, midY, CdgConstants.SAFE_BOTTOM, cfg.defaultSungColor)
+        assertTrue("Slot 0 should contain newly swapped unsung Line 3", topUnsung > 20)
+        assertEquals("Slot 0 should have zero leftover sung pixels from Line 1", 0, topSung)
+        assertTrue("Slot 1 should remain on screen actively wiping Line 2", botSung > 10)
+
+        // At 6.7s (line 1 finished at 5.5s and swapped in-place to line 3; line 2 is mid-singing in Slot 0)
+        val afterSecondSwap = decodeAtMs(6700L)
+        val topSung2 = countColorInBand(afterSecondSwap, CdgConstants.SAFE_TOP, midY, cfg.defaultSungColor)
+        val botUnsung2 = countColorInBand(afterSecondSwap, midY, CdgConstants.SAFE_BOTTOM, cfg.defaultUnsungColor)
+        val botSung2 = countColorInBand(afterSecondSwap, midY, CdgConstants.SAFE_BOTTOM, cfg.defaultSungColor)
+        assertTrue("Slot 0 should be actively singing Line 3", topSung2 > 10)
+        assertTrue("Slot 1 should contain newly swapped unsung Line 4", botUnsung2 > 20)
+        assertEquals("Slot 1 should have zero leftover sung pixels from Line 2", 0, botSung2)
+    }
+
+    @Test
+    fun `three and four line rolling swap alignment and word snap render cleanly`() {
+        fun decodeAtMs(packets: List<CdgPacket>, ms: Long): ByteArray {
+            val dec = CdgDecoder()
+            val limit = CdgCompiler.msToPacket(ms).coerceIn(0, packets.size)
+            for (i in 0 until limit) dec.processPacket(packets[i])
+            return dec.pixels
+        }
+
+        fun avgXOfColor(pixels: ByteArray, color: Int): Double {
+            var sumX = 0L
+            var count = 0
+            for (y in CdgConstants.SAFE_TOP until CdgConstants.SAFE_BOTTOM) {
+                val off = y * CdgConstants.SCREEN_WIDTH
+                for (x in CdgConstants.SAFE_LEFT until CdgConstants.SAFE_RIGHT) {
+                    if ((pixels[off + x].toInt() and 0x0F) == color) {
+                        sumX += x
+                        count++
+                    }
+                }
+            }
+            return if (count == 0) 0.0 else sumX.toDouble() / count.toDouble()
+        }
+
+        for (lineCount in listOf(3, 4)) {
+            val cfg = LyricDisplayConfig(
+                titleCardEnabled = false,
+                countdownDotsEnabled = false,
+                linesPerPage = lineCount,
+                displayMode = LyricDisplayMode.ROLLING_SWAP,
+                rollingReplaceDelayMs = 120L,
+                textAlignment = if (lineCount == 3) LyricTextAlignment.LEFT else LyricTextAlignment.RIGHT,
+                wipeStyle = if (lineCount == 3) LyricWipeStyle.SYLLABLE_SNAP else LyricWipeStyle.SMOOTH_PIXEL,
+                fontSizePx = 12
+            )
+            val lines = (0 until lineCount + 2).map { idx ->
+                val s = 2000L + idx * 1800L
+                LyricLine(
+                    id = "l_$idx",
+                    text = "LINE ${idx + 1}",
+                    startMs = s,
+                    endMs = s + 1200L,
+                    isTimed = true
+                )
+            }
+            val proj = CdgProject(
+                title = "Rolling $lineCount",
+                durationMs = 16_000L,
+                lyricConfig = cfg,
+                lyricLines = lines
+            )
+            val compiled = CdgCompiler.compile(proj, BitmapFont5x7Rasterizer)
+            assertTrue(compiled.packets.isNotEmpty())
+
+            // Verify alignment positioning on pre-drawn lines at 1.95s
+            val initialFrame = decodeAtMs(compiled.packets, 1950L)
+            val avgX = avgXOfColor(initialFrame, cfg.defaultUnsungColor)
+            if (lineCount == 3) {
+                assertTrue("Left-aligned lines should sit left of center (avgX=$avgX)", avgX in 1.0..140.0)
+            } else {
+                assertTrue("Right-aligned lines should sit right of center (avgX=$avgX)", avgX > 160.0)
+            }
+
+            // Locate Slot 0's vertical pixel range from the top-most rendered unsung row
+            var slot0MinY = CdgConstants.SAFE_BOTTOM
+            for (y in CdgConstants.SAFE_TOP until CdgConstants.SAFE_BOTTOM) {
+                val off = y * CdgConstants.SCREEN_WIDTH
+                var rowHasText = false
+                for (x in CdgConstants.SAFE_LEFT until CdgConstants.SAFE_RIGHT) {
+                    if ((initialFrame[off + x].toInt() and 0x0F) == cfg.defaultUnsungColor) {
+                        rowHasText = true
+                        break
+                    }
+                }
+                if (rowHasText) {
+                    slot0MinY = y
+                    break
+                }
+            }
+            val slot0EndY = (slot0MinY + 14).coerceAtMost(CdgConstants.SAFE_BOTTOM)
+
+            // After Line 0 ends at 3200ms + 120ms swap delay, Slot 0 swaps in-place while Line 1 sings at 4400ms
+            val midFrame = decodeAtMs(compiled.packets, 4400L)
+            var slot0Sung = 0
+            var slot0Unsung = 0
+            for (y in slot0MinY until slot0EndY) {
+                val off = y * CdgConstants.SCREEN_WIDTH
+                for (x in CdgConstants.SAFE_LEFT until CdgConstants.SAFE_RIGHT) {
+                    val c = midFrame[off + x].toInt() and 0x0F
+                    if (c == cfg.defaultSungColor) slot0Sung++
+                    if (c == cfg.defaultUnsungColor) slot0Unsung++
+                }
+            }
+            assertEquals("Slot 0 in $lineCount-line rolling mode should be cleared of sung Line 0", 0, slot0Sung)
+            assertTrue("Slot 0 in $lineCount-line rolling mode should show newly swapped Line ${lineCount + 1}", slot0Unsung > 10)
+        }
+    }
+
+    @Test
+    fun `canvas tool utilities fill frame flip and invert safely within safe area`() {
+        val buf = ByteArray(CdgConstants.PIXEL_COUNT) { 0 }
+        CanvasToolEngine.fillSafeArea(buf, colorIndex = 3)
+        assertEquals(0, buf[0].toInt()) // Border untouched
+        assertEquals(3, buf[CdgConstants.SAFE_TOP * CdgConstants.SCREEN_WIDTH + CdgConstants.SAFE_LEFT].toInt())
+
+        // Mark asymmetric pixel then test horizontal and vertical flips
+        val px = CdgConstants.SAFE_LEFT + 2
+        val py = CdgConstants.SAFE_TOP + 3
+        CanvasToolEngine.setPixel(buf, px, py, colorIndex = 9, brushSize = 1)
+        CanvasToolEngine.flipHorizontal(buf)
+        val mirroredX = (CdgConstants.SAFE_RIGHT - 1) - 2
+        assertEquals(9, buf[py * CdgConstants.SCREEN_WIDTH + mirroredX].toInt())
+
+        CanvasToolEngine.flipVertical(buf)
+        val mirroredY = (CdgConstants.SAFE_BOTTOM - 1) - 3
+        assertEquals(9, buf[mirroredY * CdgConstants.SCREEN_WIDTH + mirroredX].toInt())
+
+        CanvasToolEngine.invertColors(buf)
+        assertEquals(15 - 9, buf[mirroredY * CdgConstants.SCREEN_WIDTH + mirroredX].toInt())
+
+        CanvasToolEngine.drawRetroFrame(buf, primaryColor = 2, accentColor = 4)
+        val frameX = CdgConstants.SAFE_LEFT + 4
+        val frameY = CdgConstants.SAFE_TOP + 4
+        assertEquals(4, buf[frameY * CdgConstants.SCREEN_WIDTH + frameX].toInt())
     }
 }

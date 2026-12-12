@@ -480,6 +480,10 @@ private fun ActiveWorkspaceHost(
     val onsetsMs by viewModel.onsetTimestampsMs.collectAsStateWithLifecycle()
     val positionMs by viewModel.playback.positionMs.collectAsStateWithLifecycle()
     val durationMs by viewModel.playback.durationMs.collectAsStateWithLifecycle()
+    val isPlaying by viewModel.playback.isPlaying.collectAsStateWithLifecycle()
+    val previewScanSpeed by viewModel.previewScanSpeed.collectAsStateWithLifecycle()
+    val isCustomScanSpeed by viewModel.isCustomScanSpeed.collectAsStateWithLifecycle()
+    val customScanSpeedText by viewModel.customScanSpeedText.collectAsStateWithLifecycle()
     val canvasTool by viewModel.canvasTool.collectAsStateWithLifecycle()
     val canvasColor by viewModel.canvasColorIndex.collectAsStateWithLifecycle()
     val brushSize by viewModel.brushSize.collectAsStateWithLifecycle()
@@ -523,6 +527,10 @@ private fun ActiveWorkspaceHost(
             canvasFont = canvasFont,
             canvasFontSize = canvasFontSize,
             hasActiveCanvasDraft = hasCanvasDraft,
+            isPlaying = isPlaying,
+            scanSpeed = previewScanSpeed,
+            isCustomScanSpeed = isCustomScanSpeed,
+            customScanSpeedText = customScanSpeedText,
             onSelectTool = viewModel::setCanvasTool,
             onSelectColor = viewModel::setCanvasColor,
             onBrushSizeChange = viewModel::setBrushSize,
@@ -533,6 +541,17 @@ private fun ActiveWorkspaceHost(
             onCanvasFontSizeChange = viewModel::setCanvasFontSize,
             onCommitCanvasLayer = viewModel::commitCanvasLayer,
             onDiscardCanvasDraft = viewModel::discardCanvasDraft,
+            onFillSafeArea = viewModel::canvasFillSafeArea,
+            onStampRetroFrame = viewModel::canvasStampRetroFrame,
+            onFlipHorizontal = viewModel::canvasFlipHorizontal,
+            onFlipVertical = viewModel::canvasFlipVertical,
+            onInvertColors = viewModel::canvasInvertColors,
+            onDeleteGraphicLayer = viewModel::deleteGraphicLayer,
+            onSeekMs = viewModel::seekToMs,
+            onTogglePlay = viewModel.playback::togglePlayPause,
+            onScanStep = viewModel::scanStep,
+            onSelectScanSpeed = viewModel::setPreviewScanSpeed,
+            onCustomScanSpeedTextChange = viewModel::setCustomScanSpeedText,
             onUpdatePaletteColor = viewModel::updatePaletteColor,
             onAddPaletteFadeOrCycle = viewModel::addPaletteFadeOrCycle,
             modifier = Modifier.fillMaxSize()
@@ -555,6 +574,8 @@ private fun ActiveWorkspaceHost(
             onDeleteLyricLine = viewModel::deleteLyricLine,
             onTapSyncMark = viewModel::tapSyncMark,
             onSplitSyllables = viewModel::splitLineIntoSyllables,
+            onAutoTimeUntimed = viewModel::autoTimeUntimedLyrics,
+            onAddClearBreak = viewModel::addClearLineAtPlayhead,
             onUpdateConfig = viewModel::updateLyricConfig,
             onSeekMs = viewModel::seekToMs,
             modifier = Modifier.fillMaxSize()

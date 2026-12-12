@@ -7,6 +7,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -19,10 +21,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FileOpen
+import androidx.compose.material.icons.filled.HorizontalSplit
 import androidx.compose.material.icons.filled.TouchApp
+import androidx.compose.material.icons.filled.ViewStream
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
@@ -56,6 +61,9 @@ import com.example.lyrics.LyricSyllable
 import com.example.lyrics.LyricVoice
 import com.example.project.CdgProject
 import com.example.project.LyricDisplayConfig
+import com.example.project.LyricDisplayMode
+import com.example.project.LyricTextAlignment
+import com.example.project.LyricWipeStyle
 import com.example.project.StudioFontOption
 import com.example.ui.theme.ClipCrimson
 import com.example.ui.theme.DuetMagenta
@@ -75,6 +83,7 @@ enum class TapSyncGranularity(val label: String) {
     SYLLABLE("By Syllable")
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LyricStudioWorkspace(
     project: CdgProject,
@@ -86,6 +95,8 @@ fun LyricStudioWorkspace(
     onDeleteLyricLine: (String) -> Unit,
     onTapSyncMark: (lineIndex: Int, tokenIndex: Int, granularity: TapSyncGranularity) -> Unit,
     onSplitSyllables: (String) -> Unit,
+    onAutoTimeUntimed: () -> Unit,
+    onAddClearBreak: () -> Unit,
     onUpdateConfig: (LyricDisplayConfig) -> Unit,
     onSeekMs: (Long) -> Unit,
     modifier: Modifier = Modifier
@@ -99,6 +110,24 @@ fun LyricStudioWorkspace(
     val lines = project.lyricLines
     val safeLineIdx = activeLineIdx.coerceIn(0, (lines.size - 1).coerceAtLeast(0))
     val activeLine = lines.getOrNull(safeLineIdx)
+    val cfg = project.lyricConfig
+    val untimedCount = remember(lines) { lines.count { !it.isTimed && !it.isClearLine } }
+
+    // Precompute visual rolling slot number (1..N) for each line index, resetting on <TIMED CLEAR>
+    val slotLabels = remember(lines, cfg.linesPerPage) {
+        val n = cfg.linesPerPage.coerceIn(2, 4)
+        var counter = 0
+        lines.map { line ->
+            if (line.isClearLine) {
+                counter = 0
+                null
+            } else {
+                val slotNum = (counter % n) + 1
+                counter++
+                "L$slotNum"
+            }
+        }
+    }
 
     Column(
         modifier = modifier
@@ -152,7 +181,136 @@ fun LyricStudioWorkspace(
                         },
                         modifier = Modifier.testTag("add_lyric_line_button")
                     ) {
-                        Icon(Icons.Default.Add, null)
+                        Icon(Icons.Default.Add, contentDescription = "Add line")
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onAutoTimeUntimed,
+                        enabled = untimedCount > 0,
+                        modifier = Modifier.weight(1f).testTag("auto_time_lyrics_button")
+                    ) {
+                        Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(if (untimedCount > 0) "Auto-Time ($untimedCount)" else "All Timed")
+                    }
+                    OutlinedButton(
+                        onClick = onAddClearBreak,
+                        modifier = Modifier.weight(1f).testTag("add_clear_break_button")
+                    ) {
+                        Icon(Icons.Default.HorizontalSplit, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("+ Clear Break")
+                    }
+                }
+            }
+        }
+
+        // Line Sync Layout (2 / 3 / 4 Lines + Rolling Swap vs Page Clear + Alignment & Wipe Style)
+        Surface(
+            color = StudioPanel,
+            shape = MaterialTheme.shapes.medium,
+            modifier = Modifier.testTag("lyric_line_layout_card")
+        ) {
+            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(Icons.Default.ViewStream, contentDescription = null, tint = SignalEmerald, modifier = Modifier.size(18.dp))
+                        Text("Screen Lines & Sync Mode", style = MaterialTheme.typography.titleSmall)
+                    }
+                    Text(
+                        text = "${cfg.linesPerPage} Lines • ${cfg.displayMode.label}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = PhosphorCyan
+                    )
+                }
+
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    listOf(2, 3, 4).forEach { count ->
+                        FilterChip(
+                            selected = cfg.linesPerPage == count,
+                            onClick = { onUpdateConfig(cfg.copy(linesPerPage = count)) },
+                            label = { Text("$count Lines") },
+                            modifier = Modifier.testTag("lyric_lines_$count")
+                        )
+                    }
+                    LyricDisplayMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = cfg.displayMode == mode,
+                            onClick = { onUpdateConfig(cfg.copy(displayMode = mode)) },
+                            label = { Text(mode.label) },
+                            modifier = Modifier.testTag("lyric_mode_${mode.name.lowercase()}")
+                        )
+                    }
+                }
+
+                Text(
+                    text = if (cfg.displayMode == LyricDisplayMode.ROLLING_SWAP) {
+                        val nextIdx = cfg.linesPerPage + 1
+                        "Rolling Swap (${cfg.linesPerPage} lines): after Line 1 finishes, only Line 1 replaces in-place with Line $nextIdx while the other lines stay on screen."
+                    } else {
+                        "Page Clear (${cfg.linesPerPage} lines): sings all ${cfg.linesPerPage} lines on screen, then clears and draws the next page."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = StudioTextSecondary
+                )
+
+                if (cfg.displayMode == LyricDisplayMode.ROLLING_SWAP) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "Swap Delay: ${cfg.rollingReplaceDelayMs}ms",
+                            style = MaterialTheme.typography.labelMedium,
+                            modifier = Modifier.width(124.dp)
+                        )
+                        Slider(
+                            value = cfg.rollingReplaceDelayMs.toFloat().coerceIn(0f, 800f),
+                            onValueChange = { raw ->
+                                val snapped = ((raw / 20f).roundToInt() * 20L).coerceIn(0L, 800L)
+                                onUpdateConfig(cfg.copy(rollingReplaceDelayMs = snapped))
+                            },
+                            valueRange = 0f..800f,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("lyric_swap_delay_slider")
+                        )
+                    }
+                }
+
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    LyricTextAlignment.entries.forEach { align ->
+                        FilterChip(
+                            selected = cfg.textAlignment == align,
+                            onClick = { onUpdateConfig(cfg.copy(textAlignment = align)) },
+                            label = { Text(align.label) },
+                            modifier = Modifier.testTag("lyric_align_${align.name.lowercase()}")
+                        )
+                    }
+                    LyricWipeStyle.entries.forEach { style ->
+                        FilterChip(
+                            selected = cfg.wipeStyle == style,
+                            onClick = { onUpdateConfig(cfg.copy(wipeStyle = style)) },
+                            label = { Text(style.label) },
+                            modifier = Modifier.testTag("lyric_wipe_${style.name.lowercase()}")
+                        )
                     }
                 }
             }
@@ -272,6 +430,7 @@ fun LyricStudioWorkspace(
                 Text("Lines (${lines.size})", style = MaterialTheme.typography.titleSmall)
                 lines.forEachIndexed { idx, line ->
                     val isSelected = idx == safeLineIdx
+                    val slotTag = slotLabels.getOrNull(idx)
                     Surface(
                         color = if (isSelected) StudioConsole else StudioObsidian,
                         shape = MaterialTheme.shapes.small,
@@ -291,6 +450,20 @@ fun LyricStudioWorkspace(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    if (slotTag != null && cfg.displayMode == LyricDisplayMode.ROLLING_SWAP) {
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(4.dp))
+                                                .background(SignalEmerald.copy(alpha = 0.2f))
+                                                .padding(horizontal = 5.dp, vertical = 2.dp)
+                                        ) {
+                                            Text(
+                                                text = slotTag,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = SignalEmerald
+                                            )
+                                        }
+                                    }
                                     Text(
                                         text = if (line.isTimed) "${formatMsShort(line.startMs)} → ${formatMsShort(line.endMs)}" else "UNTIMED",
                                         style = MaterialTheme.typography.labelSmall,
@@ -348,11 +521,10 @@ fun LyricStudioWorkspace(
             }
         }
 
-        // Auto Layout, Title Card, Countdown Dots & Font Settings
-        val cfg = project.lyricConfig
+        // Title Card, Countdown Dots & Typography Settings
         Surface(color = StudioPanel, shape = MaterialTheme.shapes.medium) {
             Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Auto Layout & Karaoke Styling", style = MaterialTheme.typography.titleSmall, color = SignalEmerald)
+                Text("Karaoke Styling & Typography", style = MaterialTheme.typography.titleSmall, color = SignalEmerald)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -373,16 +545,6 @@ fun LyricStudioWorkspace(
                     Switch(
                         checked = cfg.countdownDotsEnabled,
                         onCheckedChange = { onUpdateConfig(cfg.copy(countdownDotsEnabled = it)) }
-                    )
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Lines/Page: ${cfg.linesPerPage}", style = MaterialTheme.typography.labelMedium, modifier = Modifier.width(110.dp))
-                    Slider(
-                        value = cfg.linesPerPage.toFloat(),
-                        onValueChange = { onUpdateConfig(cfg.copy(linesPerPage = it.roundToInt().coerceIn(2, 4))) },
-                        valueRange = 2f..4f,
-                        steps = 1,
-                        modifier = Modifier.weight(1f)
                     )
                 }
                 Row(
