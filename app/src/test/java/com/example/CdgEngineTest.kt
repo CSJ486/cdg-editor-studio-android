@@ -532,7 +532,7 @@ class CdgEngineTest {
             val enabledFxCount = fxDec.pixels.count { (it.toInt() and 0x0F) == 5 }
             assertEquals("No outline/shadow pixels when disabled", 0, plainFxCount)
             assertTrue("Expected black outline & shadow pixels when enabled", enabledFxCount > 40)
-            assertEquals("Outline/shadow palette slot #5 must be pure black", CdgColor.BLACK, fxDec.palette[5])
+            assertEquals("Outline/shadow palette slot #5 must be pure black", CdgColor.BLACK, fxDec.paletteColors[5])
         }
     }
 }

@@ -86,6 +86,15 @@ class ExampleRobolectricTest {
         composeRule.onNodeWithText("Untitled Project").assertExists()
         composeRule.onNodeWithTag("blank_project_quickstart_card").assertDoesNotExist()
 
+        composeRule.onNodeWithTag("nav_timeline").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("timeline_transport_card").assertExists()
+        composeRule.onNodeWithTag("timeline_seek_slider").assertExists()
+        composeRule.onNodeWithTag("timeline_jump_fwd_5s").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("timeline_auto_follow").assertExists()
+        composeRule.onNodeWithTag("timeline_playhead_handle").assertExists()
+
         composeRule.onNodeWithTag("nav_canvas").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("canvas_scan_speed_card").assertExists()

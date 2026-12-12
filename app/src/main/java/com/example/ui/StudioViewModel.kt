@@ -1039,8 +1039,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         renderMonitorFrame(clamped)
     }
 
-    fun seekToMs(ms: Long) {
-        playback.seekTo(ms)
+    fun seekToMs(ms: Long, isScrubbing: Boolean = false) {
+        playback.seekTo(ms, isScrubbing = isScrubbing)
         val pkt = CdgCompiler.msToPacket(ms)
         _currentPacketIndex.value = pkt
         renderMonitorFrame(pkt)

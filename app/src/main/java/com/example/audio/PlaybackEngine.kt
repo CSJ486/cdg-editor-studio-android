@@ -47,6 +47,9 @@ class PlaybackEngine(
 
     private var keySemitones: Int = 0
     private var tickerJob: Job? = null
+    private var pendingSeekMs: Long? = null
+    private var lastSeekRequestTimeMs: Long = 0L
+    private var lastExoSeekDispatchMs: Long = 0L
 
     private val isHighSpeedVisualScan: Boolean
         get() = _scanSpeed.value > MAX_AUDIO_SYNC_SPEED
@@ -64,6 +67,17 @@ class PlaybackEngine(
                     _durationMs.value = exoPlayer.duration
                 } else if (playbackState == Player.STATE_ENDED && !isHighSpeedVisualScan) {
                     _isPlaying.value = false
+                }
+            }
+
+            override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo,
+                newPosition: Player.PositionInfo,
+                reason: Int
+            ) {
+                if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+                    pendingSeekMs = null
+                    _positionMs.value = newPosition.positionMs.coerceIn(0L, _durationMs.value)
                 }
             }
         })
@@ -133,12 +147,22 @@ class PlaybackEngine(
         if (_isPlaying.value) pause() else play()
     }
 
-    fun seekTo(ms: Long) {
+    fun seekTo(ms: Long, isScrubbing: Boolean = false) {
         val clamped = ms.coerceIn(0L, _durationMs.value)
         _positionMs.value = clamped
         if (_hasAudioSource.value) {
-            exoPlayer.seekTo(clamped)
+            val now = System.currentTimeMillis()
+            pendingSeekMs = clamped
+            lastSeekRequestTimeMs = now
+            if (!isScrubbing || (now - lastExoSeekDispatchMs) >= 80L) {
+                lastExoSeekDispatchMs = now
+                exoPlayer.seekTo(clamped)
+            }
         }
+    }
+
+    fun finishScrubSeek(ms: Long) {
+        seekTo(ms, isScrubbing = false)
     }
 
     fun setScanSpeed(speed: Float) {
@@ -187,7 +211,18 @@ class PlaybackEngine(
                 lastNs = nowNs
 
                 if (_hasAudioSource.value && !isHighSpeedVisualScan) {
-                    _positionMs.value = exoPlayer.currentPosition.coerceIn(0L, _durationMs.value)
+                    val pSeek = pendingSeekMs
+                    if (pSeek != null) {
+                        val elapsed = System.currentTimeMillis() - lastSeekRequestTimeMs
+                        if (elapsed > 450L || kotlin.math.abs(exoPlayer.currentPosition - pSeek) < 120L) {
+                            pendingSeekMs = null
+                            _positionMs.value = exoPlayer.currentPosition.coerceIn(0L, _durationMs.value)
+                        } else {
+                            _positionMs.value = pSeek
+                        }
+                    } else {
+                        _positionMs.value = exoPlayer.currentPosition.coerceIn(0L, _durationMs.value)
+                    }
                     fractionalMs = 0.0
                 } else {
                     fractionalMs += elapsedMs * _scanSpeed.value.toDouble()
