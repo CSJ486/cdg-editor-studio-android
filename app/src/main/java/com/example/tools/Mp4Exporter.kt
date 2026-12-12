@@ -899,25 +899,37 @@ object Mp4Exporter {
             var curPos = 0
             var totalShorts = 0
 
-            fun appendSample(s: Short) {
-                if (curPos >= curChunk.size) {
-                    chunks.add(curChunk)
-                    curChunk = ShortArray(chunkSize)
-                    curPos = 0
-                }
-                curChunk[curPos++] = s
-                totalShorts++
-            }
-
             val info = MediaCodec.BufferInfo()
             var inDone = false
             var outDone = false
             var idlePolls = 0
+            var tmpShorts = ShortArray(8192)
+            var tmpFloats = FloatArray(8192)
+
+            fun appendBulkShorts(src: ShortArray, count: Int) {
+                var srcOff = 0
+                var remaining = count
+                while (remaining > 0) {
+                    val space = curChunk.size - curPos
+                    if (space <= 0) {
+                        chunks.add(curChunk)
+                        curChunk = ShortArray(chunkSize)
+                        curPos = 0
+                        continue
+                    }
+                    val n = minOf(remaining, space)
+                    src.copyInto(curChunk, curPos, srcOff, srcOff + n)
+                    curPos += n
+                    srcOff += n
+                    remaining -= n
+                    totalShorts += n
+                }
+            }
 
             while (!outDone) {
                 var didWork = false
                 if (!inDone) {
-                    val idx = codec.dequeueInputBuffer(3000)
+                    val idx = codec.dequeueInputBuffer(0L)
                     if (idx >= 0) {
                         didWork = true
                         val buf = codec.getInputBuffer(idx)!!
@@ -931,7 +943,7 @@ object Mp4Exporter {
                         }
                     }
                 }
-                val outIdx = codec.dequeueOutputBuffer(info, 3000)
+                val outIdx = codec.dequeueOutputBuffer(info, if (didWork) 0L else 1000L)
                 when {
                     outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                         didWork = true
@@ -948,14 +960,23 @@ object Mp4Exporter {
                             buf.limit(info.offset + info.size)
                             if (pcmEncoding == AudioFormat.ENCODING_PCM_FLOAT) {
                                 val fb = buf.order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer()
-                                while (fb.hasRemaining()) {
-                                    val scaled = (fb.get().coerceIn(-1f, 1f) * 32767f).toInt().toShort()
-                                    appendSample(scaled)
+                                val count = fb.remaining()
+                                if (count > 0) {
+                                    if (tmpFloats.size < count) tmpFloats = FloatArray(count)
+                                    if (tmpShorts.size < count) tmpShorts = ShortArray(count)
+                                    fb.get(tmpFloats, 0, count)
+                                    for (i in 0 until count) {
+                                        tmpShorts[i] = (tmpFloats[i].coerceIn(-1f, 1f) * 32767f).toInt().toShort()
+                                    }
+                                    appendBulkShorts(tmpShorts, count)
                                 }
                             } else {
                                 val sb = buf.order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
-                                while (sb.hasRemaining()) {
-                                    appendSample(sb.get())
+                                val count = sb.remaining()
+                                if (count > 0) {
+                                    if (tmpShorts.size < count) tmpShorts = ShortArray(count)
+                                    sb.get(tmpShorts, 0, count)
+                                    appendBulkShorts(tmpShorts, count)
                                 }
                             }
                         }
@@ -993,10 +1014,14 @@ object Mp4Exporter {
                 return if ((allRaw.size and 1) == 0) allRaw else allRaw.copyOf(allRaw.size - 1)
             }
 
-            val dstFrames = ((srcFrames.toDouble() * 44100.0) / srcRate.coerceAtLeast(8000)).toInt().coerceAtLeast(1)
+            val dstFrames = ((srcFrames.toLong() * 44100L) / srcRate.coerceAtLeast(8000)).toInt().coerceAtLeast(1)
             val out = ShortArray(dstFrames * 2)
+            val stepFixed = (srcFrames.toLong() shl 32) / dstFrames.toLong()
+            var posFixed = 0L
+            val maxSrcFrame = srcFrames - 1
             for (f in 0 until dstFrames) {
-                val sf = ((f.toDouble() * srcFrames) / dstFrames).toInt().coerceIn(0, srcFrames - 1)
+                val sf = (posFixed ushr 32).toInt().coerceAtMost(maxSrcFrame)
+                posFixed += stepFixed
                 val base = sf * safeCh
                 val l = allRaw[base]
                 val r = if (safeCh >= 2) allRaw[base + 1] else l

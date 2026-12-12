@@ -219,5 +219,67 @@ class CdgEngineTest {
         cache.renderAtPacket(275, cachedArgb)
 
         assertArrayEquals(directArgb, cachedArgb)
+
+        // Incremental forward stepping and backward jump must stay bit-exact
+        val incArgb = IntArray(CdgConstants.PIXEL_COUNT)
+        val seqDec = CdgDecoder()
+        for (target in listOf(280, 310, 350, 120, 125, 399)) {
+            cache.renderAtPacket(target, incArgb)
+            seqDec.reset()
+            for (i in 0 until target) seqDec.processPacket(packets[i])
+            seqDec.renderArgb(directArgb)
+            assertArrayEquals("Mismatch at packet $target", directArgb, incArgb)
+        }
+    }
+
+    @Test
+    fun `memory preset repeat non-zero preserves drawn pixels and repeat zero resets scroll`() {
+        val decoder = CdgDecoder()
+        decoder.processPacket(CdgPacket.memoryPreset(colorIndex = 1, repeat = 0))
+        decoder.processPacket(CdgPacket.scroll(colorIndex = 1, hCmd = 0, hOffset = 4, vCmd = 0, vOffset = 6, copy = false))
+        decoder.processPacket(CdgPacket.tileBlock(1, 5, row = 2, col = 2, pixelRows = IntArray(12) { 0x3F }))
+
+        // Repeat > 0 is error-correction duplicate and must not wipe subsequent tile
+        decoder.processPacket(CdgPacket.memoryPreset(colorIndex = 1, repeat = 1))
+        assertEquals(5, decoder.pixels[(2 * 12) * 300 + (2 * 6)].toInt())
+
+        // Repeat == 0 clears screen and resets scroll offsets
+        decoder.processPacket(CdgPacket.memoryPreset(colorIndex = 2, repeat = 0))
+        assertEquals(2, decoder.pixels[(2 * 12) * 300 + (2 * 6)].toInt())
+        assertEquals(0, decoder.hOffset)
+        assertEquals(0, decoder.vOffset)
+    }
+
+    @Test
+    fun `compiler keeps lyrics clean when graphic layer occurs later on timeline`() {
+        val lateGraphic = ByteArray(CdgConstants.PIXEL_COUNT) { 7 }
+        val proj = CdgProject(
+            title = "Chrono Test",
+            durationMs = 10_000L,
+            lyricLines = listOf(
+                LyricLine(
+                    id = "l1",
+                    text = "HELLO",
+                    startMs = 2000L,
+                    endMs = 3500L,
+                    isTimed = true
+                )
+            ),
+            graphicLayers = listOf(
+                com.example.project.GraphicLayerItem(
+                    timeMs = 7000L,
+                    durationMs = 2000L,
+                    name = "Late Slide",
+                    pixelsIndexed = lateGraphic
+                )
+            )
+        )
+        val compiled = CdgCompiler.compile(proj, BitmapFont5x7Rasterizer)
+        val dec = CdgDecoder()
+        val earlyPkt = CdgCompiler.msToPacket(2500L).coerceAtMost(compiled.packets.size)
+        for (i in 0 until earlyPkt) dec.processPacket(compiled.packets[i])
+        // At 2.5s (well before the 7.0s graphic layer), color 7 must NOT appear as glitch artifacts
+        val glitchPixels = dec.pixels.count { (it.toInt() and 0x0F) == 7 }
+        assertEquals(0, glitchPixels)
     }
 }

@@ -79,6 +79,36 @@ class ToolsAndExportsTest {
     }
 
     @Test
+    fun `bin cue batched sector writer produces exact 2448-byte sectors with minimal write calls`() {
+        val packets = listOf(
+            CdgPacket.memoryPreset(2),
+            CdgPacket.borderPreset(3),
+            CdgPacket.EMPTY,
+            CdgPacket.defineTransparent(1)
+        )
+        val pcm = ShortArray(BinCueExporter.PCM_SHORTS_PER_SECTOR) { idx ->
+            if (idx == 0) 0x1234.toShort() else 0
+        }
+        val totalSectors = 300 // 4 seconds of CD+G
+        var writeCalls = 0
+        val out = java.io.ByteArrayOutputStream()
+        val countingOut = object : java.io.OutputStream() {
+            override fun write(b: Int) { writeCalls++; out.write(b) }
+            override fun write(b: ByteArray, off: Int, len: Int) { writeCalls++; out.write(b, off, len) }
+        }
+        BinCueExporter.writeSectorsFromPcm(countingOut, packets, pcm, totalSectors)
+        val bytes = out.toByteArray()
+        assertEquals(totalSectors * BinCueExporter.SECTOR_BYTES, bytes.size)
+        // 300 sectors in 128-sector batches = only 3 write syscalls (instead of 600 unbuffered writes)
+        assertTrue("Expected <= 4 batched writes, got $writeCalls", writeCalls <= 4)
+        // Little-endian PCM sample 0x1234 at byte 0..1
+        assertEquals(0x34, bytes[0].toInt() and 0xFF)
+        assertEquals(0x12, bytes[1].toInt() and 0xFF)
+        // Subcode packet 0 command at offset 2352
+        assertEquals(0x09, bytes[BinCueExporter.PCM_BYTES_PER_SECTOR].toInt() and 0x3F)
+    }
+
+    @Test
     fun `mp4 exporter 5x scale geometry places 300x216 at exact 1500x1080 centered in 1920x1080`() {
         val argb = IntArray(CdgConstants.PIXEL_COUNT) { 0xFF000000.toInt() }
         // White pixel at top-left (0,0) -> maps to x=210..214, y=0..4

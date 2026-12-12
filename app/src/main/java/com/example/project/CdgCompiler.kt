@@ -34,6 +34,23 @@ object CdgCompiler {
         val syllables: List<LyricSyllable>
     )
 
+    private sealed interface TimelineDrawEvent {
+        val sortTimeMs: Long
+        val orderTieBreak: Int
+        data class Clear(val event: ClearEvent) : TimelineDrawEvent {
+            override val sortTimeMs: Long get() = event.timeMs
+            override val orderTieBreak: Int get() = 0
+        }
+        data class Graphic(val layer: GraphicLayerItem) : TimelineDrawEvent {
+            override val sortTimeMs: Long get() = layer.timeMs
+            override val orderTieBreak: Int get() = 1
+        }
+        data class Lyrics(val pageIndex: Int, val page: LyricPage) : TimelineDrawEvent {
+            override val sortTimeMs: Long get() = page.startMs
+            override val orderTieBreak: Int get() = 2
+        }
+    }
+
     fun compile(
         project: CdgProject,
         rasterizer: PixelTextRasterizer = BitmapFont5x7Rasterizer
@@ -258,249 +275,268 @@ object CdgCompiler {
             }
         }
 
-        // 4) Explicit Clear Events
-        for (ce in project.clearEvents.sortedBy { it.timeMs }) {
-            val idx = msToPacket(ce.timeMs)
-            val pkts = if (ce.isScreenClear) {
-                screenPixels.fill(ce.colorIndex.toByte())
-                CdgEncoder.encodeScreenClear(ce.colorIndex, ce.borderColorIndex, repeatCount = 1)
-            } else {
-                listOf(CdgPacket.borderPreset(ce.borderColorIndex))
-            }
-            placePackets(idx, pkts, idx, "Screen Clear", ce.timeMs)
-        }
-
-        // 5) Graphic Layers (Canvas artwork & Photo-to-CD+G with transitions)
-        for (layer in project.graphicLayers.sortedBy { it.timeMs }) {
-            val startIdx = msToPacket(layer.timeMs)
-            if (layer.transition == GraphicTransition.NONE || layer.transitionDurationMs <= 0) {
-                val diff = CdgEncoder.encodeFrameDiff(screenPixels, layer.pixelsIndexed)
-                layer.pixelsIndexed.copyInto(screenPixels)
-                placePackets(startIdx, diff, startIdx, layer.name, layer.timeMs)
-            } else {
-                val steps = 8
-                val stepDurMs = (layer.transitionDurationMs / steps).coerceAtLeast(50)
-                for (s in 1..steps) {
-                    val progress = s.toFloat() / steps
-                    val intermediate = blendTransitionFrame(screenPixels, layer.pixelsIndexed, layer.transition, progress)
-                    val diff = CdgEncoder.encodeFrameDiff(screenPixels, intermediate)
-                    intermediate.copyInto(screenPixels)
-                    val stepIdx = msToPacket(layer.timeMs + (s - 1) * stepDurMs.toLong())
-                    placePackets(stepIdx, diff, stepIdx, "${layer.name} (${layer.transition.label})", layer.timeMs)
-                }
-            }
-        }
-
-        // 6) Compile Lyrics (Auto-layout, Pre-draw Auto-Scheduler, Countdown Dots, Duet Colors, Smooth XOR Wipe)
+        // 4) Compile Clear Events, Graphic Layers, and Lyric Pages in strict chronological order
+        //    so screenPixels always reflects the exact decoded VRAM state before every frame diff.
         val timedLyrics = project.lyricLines.filter { it.isTimed }.sortedBy { it.startMs }
         val pages = buildLyricPages(timedLyrics, cfg, rasterizer)
         var prevPageEndIdx = maxOf(initCursor, msToPacket(if (cfg.titleCardEnabled) cfg.titleCardDurationMs else 400L))
 
-        for ((pageIndex, page) in pages.withIndex()) {
-            // Countdown dots if gap from previous page (or intro) >= threshold
-            val prevEndMs = if (pageIndex == 0) {
-                if (cfg.titleCardEnabled) cfg.titleCardDurationMs else 0L
-            } else {
-                pages[pageIndex - 1].endMs
-            }
-            val gapMs = page.startMs - prevEndMs
-            if (cfg.countdownDotsEnabled && gapMs >= cfg.countdownThresholdMs) {
-                scheduleCountdownDots(
-                    pageStartMs = page.startMs,
-                    screenPixels = screenPixels,
-                    cfg = cfg,
-                    placePackets = { tIdx, pkts, earliest, lbl ->
-                        placePackets(tIdx, pkts, earliest, lbl, packetToMs(tIdx))
+        val orderedEvents = buildList<TimelineDrawEvent> {
+            project.clearEvents.forEach { add(TimelineDrawEvent.Clear(it)) }
+            project.graphicLayers.forEach { add(TimelineDrawEvent.Graphic(it)) }
+            pages.forEachIndexed { idx, p -> add(TimelineDrawEvent.Lyrics(idx, p)) }
+        }.sortedWith(compareBy<TimelineDrawEvent> { it.sortTimeMs }.thenBy { it.orderTieBreak })
+
+        for (ev in orderedEvents) {
+            when (ev) {
+                is TimelineDrawEvent.Clear -> {
+                    val ce = ev.event
+                    val idx = msToPacket(ce.timeMs)
+                    val pkts = if (ce.isScreenClear) {
+                        screenPixels.fill(ce.colorIndex.toByte())
+                        CdgEncoder.encodeScreenClear(ce.colorIndex, ce.borderColorIndex, repeatCount = 1)
+                    } else {
+                        listOf(CdgPacket.borderPreset(ce.borderColorIndex))
                     }
-                )
-            }
-
-            // Layout lines vertically centered in safe area
-            val lineHeight = rasterizer.lineHeight(cfg.fontOption, cfg.fontSizePx)
-            val lineSpacing = (lineHeight * 0.45f).roundToInt().coerceAtLeast(6)
-            val totalBlockHeight = page.lines.size * lineHeight + (page.lines.size - 1) * lineSpacing
-            val topY = CdgConstants.SAFE_TOP + ((CdgConstants.SAFE_HEIGHT - totalBlockHeight) / 2).coerceAtLeast(8)
-
-            // Build target unsung page buffer & per-syllable pixel masks
-            val targetPagePixels = screenPixels.copyOf()
-            // Clear safe lyric area cleanly
-            clearSafeArea(targetPagePixels, cfg.bgColorIndex.toByte())
-
-            data class PlacedSyllable(
-                val mask: BooleanArray,
-                val startX: Int,
-                val endX: Int,
-                val minRow: Int,
-                val maxRow: Int,
-                val unsungColor: Int,
-                val sungColor: Int,
-                val startMs: Long,
-                val endMs: Long
-            )
-
-            val placedSyllables = mutableListOf<PlacedSyllable>()
-
-            page.lines.forEachIndexed { lineIdx, line ->
-                val lineY = topY + lineIdx * (lineHeight + lineSpacing)
-                val lineWidth = rasterizer.measureTextWidth(line.text, cfg.fontOption, cfg.fontSizePx)
-                    .coerceAtMost(CdgConstants.SAFE_WIDTH - 12)
-                val startX = CdgConstants.SAFE_LEFT + ((CdgConstants.SAFE_WIDTH - lineWidth) / 2).coerceAtLeast(4)
-
-                val (unsungColor, sungColor) = voiceColors(line.voice, cfg)
-
-                // Draw outline + unsung full line text first for crispness, and track syllable x-spans
-                var cursorX = startX
-                val syls = if (line.syllables.isNotEmpty()) {
-                    line.syllables
-                } else {
-                    listOf(LyricSyllable(line.text, line.startMs, line.endMs, isEstimated = true))
+                    prevPageEndIdx = maxOf(prevPageEndIdx, placePackets(idx, pkts, idx, "Screen Clear", ce.timeMs))
                 }
 
-                for (syl in syls) {
-                    val mask = rasterizer.rasterize(syl.text, cfg.fontOption, cfg.fontSizePx)
-                    val sylMaskFull = BooleanArray(CdgConstants.PIXEL_COUNT)
-                    var minPy = CdgConstants.SAFE_BOTTOM
-                    var maxPy = CdgConstants.SAFE_TOP
+                is TimelineDrawEvent.Graphic -> {
+                    val layer = ev.layer
+                    val startIdx = msToPacket(layer.timeMs)
+                    if (layer.transition == GraphicTransition.NONE || layer.transitionDurationMs <= 0) {
+                        val diff = CdgEncoder.encodeFrameDiff(screenPixels, layer.pixelsIndexed)
+                        layer.pixelsIndexed.copyInto(screenPixels)
+                        prevPageEndIdx = maxOf(prevPageEndIdx, placePackets(startIdx, diff, startIdx, layer.name, layer.timeMs))
+                    } else {
+                        val steps = 8
+                        val stepDurMs = (layer.transitionDurationMs / steps).coerceAtLeast(50)
+                        for (s in 1..steps) {
+                            val progress = s.toFloat() / steps
+                            val intermediate = blendTransitionFrame(screenPixels, layer.pixelsIndexed, layer.transition, progress)
+                            val diff = CdgEncoder.encodeFrameDiff(screenPixels, intermediate)
+                            intermediate.copyInto(screenPixels)
+                            val stepIdx = msToPacket(layer.timeMs + (s - 1) * stepDurMs.toLong())
+                            prevPageEndIdx = maxOf(
+                                prevPageEndIdx,
+                                placePackets(stepIdx, diff, stepIdx, "${layer.name} (${layer.transition.label})", layer.timeMs)
+                            )
+                        }
+                    }
+                }
 
-                    // 1px dark outline around text pixels
-                    for (my in 0 until mask.height) {
-                        for (mx in 0 until mask.width) {
-                            if (mask.pixels[my * mask.width + mx]) {
-                                val px = cursorX + mx
-                                val py = lineY + my
-                                if (px in CdgConstants.SAFE_LEFT until CdgConstants.SAFE_RIGHT &&
-                                    py in CdgConstants.SAFE_TOP until CdgConstants.SAFE_BOTTOM
-                                ) {
-                                    for (oy in -1..1) {
-                                        for (ox in -1..1) {
-                                            if (ox == 0 && oy == 0) continue
-                                            val npx = px + ox
-                                            val npy = py + oy
-                                            if (npx in CdgConstants.SAFE_LEFT until CdgConstants.SAFE_RIGHT &&
-                                                npy in CdgConstants.SAFE_TOP until CdgConstants.SAFE_BOTTOM
-                                            ) {
-                                                val nIdx = npy * CdgConstants.SCREEN_WIDTH + npx
-                                                if (targetPagePixels[nIdx].toInt() == cfg.bgColorIndex) {
-                                                    targetPagePixels[nIdx] = cfg.outlineColorIndex.toByte()
+                is TimelineDrawEvent.Lyrics -> {
+                    val pageIndex = ev.pageIndex
+                    val page = ev.page
+
+                    // Countdown dots if gap from previous page (or intro) >= threshold
+                    val prevEndMs = if (pageIndex == 0) {
+                        if (cfg.titleCardEnabled) cfg.titleCardDurationMs else 0L
+                    } else {
+                        pages[pageIndex - 1].endMs
+                    }
+                    val gapMs = page.startMs - prevEndMs
+                    if (cfg.countdownDotsEnabled && gapMs >= cfg.countdownThresholdMs) {
+                        scheduleCountdownDots(
+                            pageStartMs = page.startMs,
+                            screenPixels = screenPixels,
+                            cfg = cfg,
+                            placePackets = { tIdx, pkts, earliest, lbl ->
+                                placePackets(tIdx, pkts, earliest, lbl, packetToMs(tIdx))
+                            }
+                        )
+                    }
+
+                    // Layout lines vertically centered in safe area
+                    val lineHeight = rasterizer.lineHeight(cfg.fontOption, cfg.fontSizePx)
+                    val lineSpacing = (lineHeight * 0.45f).roundToInt().coerceAtLeast(6)
+                    val totalBlockHeight = page.lines.size * lineHeight + (page.lines.size - 1) * lineSpacing
+                    val topY = CdgConstants.SAFE_TOP + ((CdgConstants.SAFE_HEIGHT - totalBlockHeight) / 2).coerceAtLeast(8)
+
+                    // Build target unsung page buffer & per-syllable pixel masks (disjoint per pixel to prevent double-XOR)
+                    val targetPagePixels = screenPixels.copyOf()
+                    clearSafeArea(targetPagePixels, cfg.bgColorIndex.toByte())
+                    val pageWipeAssigned = BooleanArray(CdgConstants.PIXEL_COUNT)
+
+                    data class PlacedSyllable(
+                        val mask: BooleanArray,
+                        val startX: Int,
+                        val endX: Int,
+                        val minRow: Int,
+                        val maxRow: Int,
+                        val unsungColor: Int,
+                        val sungColor: Int,
+                        val startMs: Long,
+                        val endMs: Long
+                    )
+
+                    val placedSyllables = mutableListOf<PlacedSyllable>()
+
+                    page.lines.forEachIndexed { lineIdx, line ->
+                        val lineY = topY + lineIdx * (lineHeight + lineSpacing)
+                        val lineWidth = rasterizer.measureTextWidth(line.text, cfg.fontOption, cfg.fontSizePx)
+                            .coerceAtMost(CdgConstants.SAFE_WIDTH - 12)
+                        val startX = CdgConstants.SAFE_LEFT + ((CdgConstants.SAFE_WIDTH - lineWidth) / 2).coerceAtLeast(4)
+
+                        val (unsungColor, sungColor) = voiceColors(line.voice, cfg)
+
+                        var cursorX = startX
+                        val syls = if (line.syllables.isNotEmpty()) {
+                            line.syllables
+                        } else {
+                            listOf(LyricSyllable(line.text, line.startMs, line.endMs, isEstimated = true))
+                        }
+
+                        for (syl in syls) {
+                            val mask = rasterizer.rasterize(syl.text, cfg.fontOption, cfg.fontSizePx)
+                            val sylMaskFull = BooleanArray(CdgConstants.PIXEL_COUNT)
+                            var minPy = CdgConstants.SAFE_BOTTOM
+                            var maxPy = CdgConstants.SAFE_TOP
+
+                            // 1px dark outline around text pixels
+                            for (my in 0 until mask.height) {
+                                for (mx in 0 until mask.width) {
+                                    if (mask.pixels[my * mask.width + mx]) {
+                                        val px = cursorX + mx
+                                        val py = lineY + my
+                                        if (px in CdgConstants.SAFE_LEFT until CdgConstants.SAFE_RIGHT &&
+                                            py in CdgConstants.SAFE_TOP until CdgConstants.SAFE_BOTTOM
+                                        ) {
+                                            for (oy in -1..1) {
+                                                for (ox in -1..1) {
+                                                    if (ox == 0 && oy == 0) continue
+                                                    val npx = px + ox
+                                                    val npy = py + oy
+                                                    if (npx in CdgConstants.SAFE_LEFT until CdgConstants.SAFE_RIGHT &&
+                                                        npy in CdgConstants.SAFE_TOP until CdgConstants.SAFE_BOTTOM
+                                                    ) {
+                                                        val nIdx = npy * CdgConstants.SCREEN_WIDTH + npx
+                                                        if (targetPagePixels[nIdx].toInt() == cfg.bgColorIndex) {
+                                                            targetPagePixels[nIdx] = cfg.outlineColorIndex.toByte()
+                                                        }
+                                                    }
                                                 }
                                             }
                                         }
                                     }
                                 }
                             }
-                        }
-                    }
 
-                    // Fill unsung glyph foreground pixels
-                    for (my in 0 until mask.height) {
-                        for (mx in 0 until mask.width) {
-                            if (mask.pixels[my * mask.width + mx]) {
-                                val px = cursorX + mx
-                                val py = lineY + my
-                                if (px in CdgConstants.SAFE_LEFT until CdgConstants.SAFE_RIGHT &&
-                                    py in CdgConstants.SAFE_TOP until CdgConstants.SAFE_BOTTOM
-                                ) {
-                                    val idx = py * CdgConstants.SCREEN_WIDTH + px
-                                    targetPagePixels[idx] = unsungColor.toByte()
-                                    sylMaskFull[idx] = true
-                                    if (py < minPy) minPy = py
-                                    if (py > maxPy) maxPy = py
-                                }
-                            }
-                        }
-                    }
-
-                    val sylEndX = (cursorX + mask.width).coerceAtMost(CdgConstants.SAFE_RIGHT)
-                    if (minPy <= maxPy) {
-                        placedSyllables.add(
-                            PlacedSyllable(
-                                mask = sylMaskFull,
-                                startX = cursorX.coerceAtLeast(CdgConstants.SAFE_LEFT),
-                                endX = sylEndX,
-                                minRow = (minPy / CdgConstants.TILE_HEIGHT).coerceIn(1, CdgConstants.TILES_Y - 2),
-                                maxRow = (maxPy / CdgConstants.TILE_HEIGHT).coerceIn(1, CdgConstants.TILES_Y - 2),
-                                unsungColor = unsungColor,
-                                sungColor = sungColor,
-                                startMs = syl.startMs,
-                                endMs = syl.endMs
-                            )
-                        )
-                    }
-
-                    cursorX += rasterizer.measureTextWidth(syl.text, cfg.fontOption, cfg.fontSizePx)
-                }
-            }
-
-            // Auto-scheduler: draw page ahead of startMs so it's ready before singing starts
-            val pageStartIdx = msToPacket(page.startMs)
-            val pageDrawPackets = CdgEncoder.encodeFrameDiff(screenPixels, targetPagePixels)
-            targetPagePixels.copyInto(screenPixels)
-            val idealPreDrawLead = maxOf(pageDrawPackets.size + 30, 150)
-            val preDrawStartIdx = maxOf(prevPageEndIdx, (pageStartIdx - idealPreDrawLead).coerceAtLeast(0))
-            placePackets(
-                targetIdx = pageStartIdx,
-                packets = pageDrawPackets,
-                earliestIdx = preDrawStartIdx,
-                label = "Lyric Page ${pageIndex + 1} Pre-Draw",
-                targetTimeMs = page.startMs
-            )
-
-            // Smooth XOR wipe per syllable, covering only newly sung pixels in each step
-            for (ps in placedSyllables) {
-                val widthPx = (ps.endX - ps.startX).coerceAtLeast(1)
-                val durMs = (ps.endMs - ps.startMs).coerceAtLeast(40L)
-                val numSteps = (durMs / 35L).toInt().coerceIn(2, widthPx.coerceAtMost(24))
-                var prevX = ps.startX
-                for (step in 1..numSteps) {
-                    val currX = if (step == numSteps) ps.endX else {
-                        ps.startX + ((widthPx * step) / numSteps)
-                    }
-                    if (currX > prevX) {
-                        val stepMask = BooleanArray(CdgConstants.PIXEL_COUNT)
-                        var any = false
-                        for (row in ps.minRow..ps.maxRow) {
-                            val y0 = row * CdgConstants.TILE_HEIGHT
-                            val y1 = y0 + CdgConstants.TILE_HEIGHT
-                            for (py in y0 until y1) {
-                                val rowOff = py * CdgConstants.SCREEN_WIDTH
-                                for (px in prevX until currX) {
-                                    val idx = rowOff + px
-                                    if (ps.mask[idx]) {
-                                        stepMask[idx] = true
-                                        screenPixels[idx] = ps.sungColor.toByte()
-                                        any = true
+                            // Fill unsung glyph foreground pixels (each pixel owned by at most one syllable)
+                            for (my in 0 until mask.height) {
+                                for (mx in 0 until mask.width) {
+                                    if (mask.pixels[my * mask.width + mx]) {
+                                        val px = cursorX + mx
+                                        val py = lineY + my
+                                        if (px in CdgConstants.SAFE_LEFT until CdgConstants.SAFE_RIGHT &&
+                                            py in CdgConstants.SAFE_TOP until CdgConstants.SAFE_BOTTOM
+                                        ) {
+                                            val idx = py * CdgConstants.SCREEN_WIDTH + px
+                                            targetPagePixels[idx] = unsungColor.toByte()
+                                            if (!pageWipeAssigned[idx]) {
+                                                pageWipeAssigned[idx] = true
+                                                sylMaskFull[idx] = true
+                                                if (py < minPy) minPy = py
+                                                if (py > maxPy) maxPy = py
+                                            }
+                                        }
                                     }
                                 }
                             }
+
+                            val sylEndX = (cursorX + mask.width).coerceAtMost(CdgConstants.SAFE_RIGHT)
+                            if (minPy <= maxPy) {
+                                placedSyllables.add(
+                                    PlacedSyllable(
+                                        mask = sylMaskFull,
+                                        startX = cursorX.coerceAtLeast(CdgConstants.SAFE_LEFT),
+                                        endX = sylEndX,
+                                        minRow = (minPy / CdgConstants.TILE_HEIGHT).coerceIn(1, CdgConstants.TILES_Y - 2),
+                                        maxRow = (maxPy / CdgConstants.TILE_HEIGHT).coerceIn(1, CdgConstants.TILES_Y - 2),
+                                        unsungColor = unsungColor,
+                                        sungColor = sungColor,
+                                        startMs = syl.startMs,
+                                        endMs = syl.endMs
+                                    )
+                                )
+                            }
+
+                            cursorX += rasterizer.measureTextWidth(syl.text, cfg.fontOption, cfg.fontSizePx)
                         }
-                        if (any) {
-                            val wipePackets = CdgEncoder.encodeWipeStep(
-                                newlyWipedMask = stepMask,
-                                unsungColor = ps.unsungColor,
-                                sungColor = ps.sungColor,
-                                minRow = ps.minRow,
-                                maxRow = ps.maxRow,
-                                minCol = (prevX / CdgConstants.TILE_WIDTH).coerceIn(1, CdgConstants.TILES_X - 2),
-                                maxCol = ((currX - 1) / CdgConstants.TILE_WIDTH).coerceIn(1, CdgConstants.TILES_X - 2)
-                            )
-                            val tMs = ps.startMs + ((durMs * (step - 1)) / numSteps)
-                            val tIdx = msToPacket(tMs)
-                            placePackets(tIdx, wipePackets, tIdx, "Lyric Wipe", tMs)
-                        }
-                        prevX = currX
                     }
+
+                    // Auto-scheduler: draw page ahead of startMs so it's ready before singing starts
+                    val pageStartIdx = msToPacket(page.startMs)
+                    val pageDrawPackets = CdgEncoder.encodeFrameDiff(screenPixels, targetPagePixels)
+                    targetPagePixels.copyInto(screenPixels)
+                    val idealPreDrawLead = maxOf(pageDrawPackets.size + 30, 150)
+                    val preDrawStartIdx = maxOf(prevPageEndIdx, (pageStartIdx - idealPreDrawLead).coerceAtLeast(0))
+                    placePackets(
+                        targetIdx = pageStartIdx,
+                        packets = pageDrawPackets,
+                        earliestIdx = preDrawStartIdx,
+                        label = "Lyric Page ${pageIndex + 1} Pre-Draw",
+                        targetTimeMs = page.startMs
+                    )
+
+                    // Smooth XOR wipe per syllable, covering only newly sung pixels in each step
+                    for (ps in placedSyllables) {
+                        val widthPx = (ps.endX - ps.startX).coerceAtLeast(1)
+                        val durMs = (ps.endMs - ps.startMs).coerceAtLeast(40L)
+                        val numSteps = (durMs / 35L).toInt().coerceIn(2, widthPx.coerceAtMost(24))
+                        var prevX = ps.startX
+                        for (step in 1..numSteps) {
+                            val currX = if (step == numSteps) ps.endX else {
+                                ps.startX + ((widthPx * step) / numSteps)
+                            }
+                            if (currX > prevX) {
+                                val stepMask = BooleanArray(CdgConstants.PIXEL_COUNT)
+                                var any = false
+                                for (row in ps.minRow..ps.maxRow) {
+                                    val y0 = row * CdgConstants.TILE_HEIGHT
+                                    val y1 = y0 + CdgConstants.TILE_HEIGHT
+                                    for (py in y0 until y1) {
+                                        val rowOff = py * CdgConstants.SCREEN_WIDTH
+                                        for (px in prevX until currX) {
+                                            val idx = rowOff + px
+                                            if (ps.mask[idx]) {
+                                                stepMask[idx] = true
+                                                screenPixels[idx] = ps.sungColor.toByte()
+                                                any = true
+                                            }
+                                        }
+                                    }
+                                }
+                                if (any) {
+                                    val wipePackets = CdgEncoder.encodeWipeStep(
+                                        newlyWipedMask = stepMask,
+                                        unsungColor = ps.unsungColor,
+                                        sungColor = ps.sungColor,
+                                        minRow = ps.minRow,
+                                        maxRow = ps.maxRow,
+                                        minCol = (prevX / CdgConstants.TILE_WIDTH).coerceIn(1, CdgConstants.TILES_X - 2),
+                                        maxCol = ((currX - 1) / CdgConstants.TILE_WIDTH).coerceIn(1, CdgConstants.TILES_X - 2)
+                                    )
+                                    val tMs = ps.startMs + ((durMs * (step - 1)) / numSteps)
+                                    val tIdx = msToPacket(tMs)
+                                    placePackets(tIdx, wipePackets, tIdx, "Lyric Wipe", tMs)
+                                }
+                                prevX = currX
+                            }
+                        }
+                    }
+
+                    // Clear page after last syllable
+                    val nextPageStartMs = pages.getOrNull(pageIndex + 1)?.startMs ?: (page.endMs + 1000L)
+                    val clearAtMs = minOf(page.endMs + 250L, nextPageStartMs - 150L).coerceAtLeast(page.endMs)
+                    val clearIdx = msToPacket(clearAtMs)
+                    val clearedBuf = screenPixels.copyOf()
+                    clearSafeArea(clearedBuf, cfg.bgColorIndex.toByte())
+                    val clearPkts = CdgEncoder.encodeFrameDiff(screenPixels, clearedBuf)
+                    clearedBuf.copyInto(screenPixels)
+                    prevPageEndIdx = placePackets(clearIdx, clearPkts, clearIdx, "Page Clear", clearAtMs)
                 }
             }
-
-            // Clear page after last syllable
-            val nextPageStartMs = pages.getOrNull(pageIndex + 1)?.startMs ?: (page.endMs + 1000L)
-            val clearAtMs = minOf(page.endMs + 250L, nextPageStartMs - 150L).coerceAtLeast(page.endMs)
-            val clearIdx = msToPacket(clearAtMs)
-            val clearedBuf = screenPixels.copyOf()
-            clearSafeArea(clearedBuf, cfg.bgColorIndex.toByte())
-            val clearPkts = CdgEncoder.encodeFrameDiff(screenPixels, clearedBuf)
-            clearedBuf.copyInto(screenPixels)
-            prevPageEndIdx = placePackets(clearIdx, clearPkts, clearIdx, "Page Clear", clearAtMs)
         }
 
         val finalPackets = slots.map { it ?: CdgPacket.EMPTY }

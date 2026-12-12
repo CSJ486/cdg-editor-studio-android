@@ -96,12 +96,23 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private val _onsetTimestampsMs = MutableStateFlow<List<Long>>(emptyList())
     val onsetTimestampsMs: StateFlow<List<Long>> = _onsetTimestampsMs.asStateFlow()
 
+    private val frameBuffers = Array(2) { IntArray(CdgConstants.PIXEL_COUNT) }
+    private var activeFrameBufferIndex = 0
+    private val _frameArgbState = MutableStateFlow(frameBuffers[0])
+    val frameArgbState: StateFlow<IntArray> = _frameArgbState.asStateFlow()
+    val frameArgb: IntArray get() = _frameArgbState.value
+
     private val _frameRevision = MutableStateFlow(0)
     val frameRevision: StateFlow<Int> = _frameRevision.asStateFlow()
-    val frameArgb = IntArray(CdgConstants.PIXEL_COUNT)
 
     private val _currentPacketIndex = MutableStateFlow(0)
     val currentPacketIndex: StateFlow<Int> = _currentPacketIndex.asStateFlow()
+
+    val previewScanSpeed: StateFlow<Float> = playback.scanSpeed
+    private val _isCustomScanSpeed = MutableStateFlow(false)
+    val isCustomScanSpeed: StateFlow<Boolean> = _isCustomScanSpeed.asStateFlow()
+    private val _customScanSpeedText = MutableStateFlow("4")
+    val customScanSpeedText: StateFlow<String> = _customScanSpeedText.asStateFlow()
 
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
@@ -193,7 +204,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     private val undoStack = ArrayDeque<CdgProject>()
     private val redoStack = ArrayDeque<CdgProject>()
-    private val snapshotCache = CdgSnapshotCache(intervalPackets = 150)
+    private var snapshotCache = CdgSnapshotCache(intervalPackets = 150)
 
     private var compileJob: Job? = null
     private var autosaveJob: Job? = null
@@ -218,18 +229,19 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun renderMonitorFrame(pktIdx: Int) {
-        val dec = snapshotCache.renderAtPacket(pktIdx, frameArgb)
+        val nextBufferIndex = 1 - activeFrameBufferIndex
+        val targetBuffer = frameBuffers[nextBufferIndex]
+        snapshotCache.renderAtPacket(pktIdx, targetBuffer)
         val draft = canvasDraftPixels
         if (_activeTab.value == StudioTab.CANVAS && draft != null) {
             val pal = _project.value.palette
             for (i in 0 until CdgConstants.PIXEL_COUNT) {
                 val cIdx = draft[i].toInt() and 0x0F
-                frameArgb[i] = pal.getOrElse(cIdx) { CdgColor.BLACK }.toArgb()
+                targetBuffer[i] = pal.getOrElse(cIdx) { CdgColor.BLACK }.toArgb()
             }
-        } else {
-            // Keep decoder palette synchronized when stepping
-            val _unused = dec
         }
+        activeFrameBufferIndex = nextBufferIndex
+        _frameArgbState.value = targetBuffer
         _frameRevision.value++
     }
 
@@ -845,7 +857,34 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    // Playback & scrub
+    // Playback, scan speed & scrub
+    fun setPreviewScanSpeed(speed: Float, isCustom: Boolean = false) {
+        val clamped = speed.coerceIn(PlaybackEngine.MIN_SCAN_SPEED, PlaybackEngine.MAX_SCAN_SPEED)
+        _isCustomScanSpeed.value = isCustom
+        playback.setScanSpeed(clamped)
+        if (!isCustom) {
+            _customScanSpeedText.value = if (clamped % 1f == 0f) {
+                clamped.toInt().toString()
+            } else {
+                String.format(java.util.Locale.US, "%.2f", clamped).trimEnd('0').trimEnd('.')
+            }
+        }
+    }
+
+    fun setCustomScanSpeedText(text: String) {
+        _isCustomScanSpeed.value = true
+        _customScanSpeedText.value = text
+        val parsed = text.replace(',', '.').toFloatOrNull()
+        if (parsed != null && parsed > 0f) {
+            playback.setScanSpeed(parsed)
+        }
+    }
+
+    fun scanStep(direction: Int) {
+        val stepPackets = (150f * playback.scanSpeed.value).toInt().coerceIn(30, 6000)
+        stepPacket(direction * stepPackets)
+    }
+
     fun stepPacket(delta: Int) {
         playback.pause()
         val total = _compiled.value?.packets?.size ?: 0
@@ -894,9 +933,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         compileJob?.cancel()
         compileJob = viewModelScope.launch(Dispatchers.Default) {
             val result = CdgCompiler.compile(project, rasterizer)
-            snapshotCache.setStream(result.packets)
+            // Build an isolated snapshot cache off-thread, then swap atomically on Main to prevent preview corruption
+            val builtCache = CdgSnapshotCache.build(result.packets, intervalPackets = 150)
             val pkt = CdgCompiler.msToPacket(playback.positionMs.value).coerceIn(0, result.packets.size)
             withContext(Dispatchers.Main) {
+                snapshotCache = builtCache
                 _compiled.value = result
                 _currentPacketIndex.value = pkt
                 renderMonitorFrame(pkt)
@@ -1259,8 +1300,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                             binFileName = binName,
                             packets = packets,
                             audioPathOrUri = proj.audioFilePath,
-                            durationMs = playback.durationMs.value,
-                            onProgress = { p -> _exportState.value = ExportTaskState(true, p, "Writing sectors (${(p * 100).toInt()}%)") }
+                            durationMs = maxOf(playback.durationMs.value, proj.durationMs),
+                            onProgress = { p -> _exportState.value = ExportTaskState(true, p, "Writing BIN + CUE (${(p * 100).toInt()}%)") }
                         )
                     }
                 }

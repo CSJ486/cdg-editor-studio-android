@@ -20,7 +20,8 @@ import kotlin.math.pow
 
 /**
  * Media3 ExoPlayer wrapper with Stage Mode key transpose (-6..+6 semitones),
- * tempo (50%..150%), and silent clock fallback when editing standalone .cdg without audio.
+ * custom preview scan speed (0.25x..20x), and monotonic clock fallback for
+ * standalone .cdg playback and high-speed visual scanning (>2x without audio stutter).
  */
 class PlaybackEngine(
     context: Context,
@@ -41,14 +42,19 @@ class PlaybackEngine(
     private val _hasAudioSource = MutableStateFlow(false)
     val hasAudioSource: StateFlow<Boolean> = _hasAudioSource.asStateFlow()
 
-    private var tempoPercent: Int = 100
+    private val _scanSpeed = MutableStateFlow(1.0f)
+    val scanSpeed: StateFlow<Float> = _scanSpeed.asStateFlow()
+
     private var keySemitones: Int = 0
     private var tickerJob: Job? = null
+
+    private val isHighSpeedVisualScan: Boolean
+        get() = _scanSpeed.value > MAX_AUDIO_SYNC_SPEED
 
     init {
         exoPlayer.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
-                if (_hasAudioSource.value) {
+                if (_hasAudioSource.value && !isHighSpeedVisualScan) {
                     _isPlaying.value = isPlaying
                 }
             }
@@ -56,7 +62,7 @@ class PlaybackEngine(
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_READY && exoPlayer.duration > 0) {
                     _durationMs.value = exoPlayer.duration
-                } else if (playbackState == Player.STATE_ENDED) {
+                } else if (playbackState == Player.STATE_ENDED && !isHighSpeedVisualScan) {
                     _isPlaying.value = false
                 }
             }
@@ -93,24 +99,31 @@ class PlaybackEngine(
     }
 
     fun play() {
-        if (_hasAudioSource.value) {
+        if (_positionMs.value >= _durationMs.value) {
+            _positionMs.value = 0L
+            if (_hasAudioSource.value) {
+                exoPlayer.seekTo(0L)
+            }
+        }
+        if (_hasAudioSource.value && !isHighSpeedVisualScan) {
             if (exoPlayer.playbackState == Player.STATE_ENDED) {
                 exoPlayer.seekTo(0L)
             }
+            applyPlaybackParams()
+            exoPlayer.seekTo(_positionMs.value)
             exoPlayer.play()
-            _isPlaying.value = true
-        } else {
-            if (_positionMs.value >= _durationMs.value) {
-                _positionMs.value = 0L
-            }
-            _isPlaying.value = true
+        } else if (_hasAudioSource.value) {
+            // Visual high-speed scan (>2x): pause audio to prevent buffer stutter/phone lag
+            exoPlayer.pause()
         }
+        _isPlaying.value = true
         startTicker()
     }
 
     fun pause() {
         if (_hasAudioSource.value) {
             exoPlayer.pause()
+            exoPlayer.seekTo(_positionMs.value)
         }
         _isPlaying.value = false
         stopTicker()
@@ -128,14 +141,37 @@ class PlaybackEngine(
         }
     }
 
+    fun setScanSpeed(speed: Float) {
+        val clamped = speed.coerceIn(MIN_SCAN_SPEED, MAX_SCAN_SPEED)
+        val wasHighSpeed = isHighSpeedVisualScan
+        _scanSpeed.value = clamped
+        val nowHighSpeed = isHighSpeedVisualScan
+
+        if (_hasAudioSource.value) {
+            if (nowHighSpeed) {
+                if (_isPlaying.value && !wasHighSpeed) {
+                    _positionMs.value = exoPlayer.currentPosition.coerceIn(0L, _durationMs.value)
+                }
+                exoPlayer.pause()
+            } else {
+                applyPlaybackParams()
+                if (_isPlaying.value && wasHighSpeed) {
+                    exoPlayer.seekTo(_positionMs.value)
+                    exoPlayer.play()
+                }
+            }
+        }
+    }
+
     fun setTempoAndKey(tempoPct: Int, semitones: Int) {
-        tempoPercent = tempoPct.coerceIn(50, 150)
+        val clampedTempo = tempoPct.coerceIn(50, 150)
         keySemitones = semitones.coerceIn(-6, 6)
+        _scanSpeed.value = clampedTempo / 100f
         applyPlaybackParams()
     }
 
     private fun applyPlaybackParams() {
-        val speed = tempoPercent / 100f
+        val speed = _scanSpeed.value.coerceIn(MIN_SCAN_SPEED, MAX_AUDIO_SYNC_SPEED)
         val pitch = 2.0.pow(keySemitones / 12.0).toFloat()
         exoPlayer.playbackParameters = PlaybackParameters(speed, pitch)
     }
@@ -143,20 +179,31 @@ class PlaybackEngine(
     private fun startTicker() {
         stopTicker()
         tickerJob = scope.launch(Dispatchers.Main) {
-            var lastTick = System.currentTimeMillis()
+            var lastNs = System.nanoTime()
+            var fractionalMs = 0.0
             while (isActive && _isPlaying.value) {
-                if (_hasAudioSource.value) {
+                val nowNs = System.nanoTime()
+                val elapsedMs = ((nowNs - lastNs) / 1_000_000.0).coerceIn(0.0, 250.0)
+                lastNs = nowNs
+
+                if (_hasAudioSource.value && !isHighSpeedVisualScan) {
                     _positionMs.value = exoPlayer.currentPosition.coerceIn(0L, _durationMs.value)
+                    fractionalMs = 0.0
                 } else {
-                    val now = System.currentTimeMillis()
-                    val delta = ((now - lastTick) * (tempoPercent / 100f)).toLong()
-                    lastTick = now
-                    val next = _positionMs.value + delta
-                    if (next >= _durationMs.value) {
-                        _positionMs.value = _durationMs.value
-                        _isPlaying.value = false
-                    } else {
-                        _positionMs.value = next
+                    fractionalMs += elapsedMs * _scanSpeed.value.toDouble()
+                    val wholeDelta = fractionalMs.toLong()
+                    if (wholeDelta > 0L) {
+                        fractionalMs -= wholeDelta.toDouble()
+                        val next = _positionMs.value + wholeDelta
+                        if (next >= _durationMs.value) {
+                            _positionMs.value = _durationMs.value
+                            _isPlaying.value = false
+                            if (_hasAudioSource.value) {
+                                exoPlayer.seekTo(_durationMs.value)
+                            }
+                        } else {
+                            _positionMs.value = next
+                        }
                     }
                 }
                 delay(16L)
@@ -172,5 +219,11 @@ class PlaybackEngine(
     fun release() {
         stopTicker()
         exoPlayer.release()
+    }
+
+    companion object {
+        const val MIN_SCAN_SPEED = 0.25f
+        const val MAX_AUDIO_SYNC_SPEED = 2.0f
+        const val MAX_SCAN_SPEED = 20.0f
     }
 }

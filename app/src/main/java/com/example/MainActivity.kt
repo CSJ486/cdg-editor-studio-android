@@ -13,6 +13,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -28,6 +29,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
@@ -76,8 +79,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import java.util.Locale
+import kotlin.math.roundToInt
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ui.StudioTab
 import com.example.ui.StudioViewModel
@@ -147,11 +153,15 @@ fun StudioAppRoot(viewModel: StudioViewModel) {
     val compiled by viewModel.compiled.collectAsStateWithLifecycle()
     val waveformPeaks by viewModel.waveformPeaks.collectAsStateWithLifecycle()
     val onsetsMs by viewModel.onsetTimestampsMs.collectAsStateWithLifecycle()
+    val frameArgb by viewModel.frameArgbState.collectAsStateWithLifecycle()
     val frameRev by viewModel.frameRevision.collectAsStateWithLifecycle()
     val isPlaying by viewModel.playback.isPlaying.collectAsStateWithLifecycle()
     val positionMs by viewModel.playback.positionMs.collectAsStateWithLifecycle()
     val durationMs by viewModel.playback.durationMs.collectAsStateWithLifecycle()
     val packetIndex by viewModel.currentPacketIndex.collectAsStateWithLifecycle()
+    val previewScanSpeed by viewModel.previewScanSpeed.collectAsStateWithLifecycle()
+    val isCustomScanSpeed by viewModel.isCustomScanSpeed.collectAsStateWithLifecycle()
+    val customScanSpeedText by viewModel.customScanSpeedText.collectAsStateWithLifecycle()
     val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
     val showRecovery by viewModel.showCrashRecoveryBanner.collectAsStateWithLifecycle()
     val canUndo by viewModel.canUndo.collectAsStateWithLifecycle()
@@ -177,7 +187,7 @@ fun StudioAppRoot(viewModel: StudioViewModel) {
         StageModeScreen(
             title = project.title,
             artist = project.artist,
-            argbPixels = viewModel.frameArgb,
+            argbPixels = frameArgb,
             frameRevision = frameRev,
             isPlaying = isPlaying,
             positionMs = positionMs,
@@ -355,7 +365,7 @@ fun StudioAppRoot(viewModel: StudioViewModel) {
                             Column(modifier = Modifier.weight(0.45f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                                     CdgMonitor(
-                                        argbPixels = viewModel.frameArgb,
+                                        argbPixels = frameArgb,
                                         frameRevision = frameRev,
                                         showTileGrid = activeTab == StudioTab.CANVAS && showTileGrid,
                                         showSafeArea = showSafeArea,
@@ -370,9 +380,15 @@ fun StudioAppRoot(viewModel: StudioViewModel) {
                                     isPlaying = isPlaying,
                                     positionMs = positionMs,
                                     durationMs = durationMs,
+                                    scanSpeed = previewScanSpeed,
+                                    isCustomScanSpeed = isCustomScanSpeed,
+                                    customScanSpeedText = customScanSpeedText,
                                     onSeekMs = viewModel::seekToMs,
                                     onTogglePlay = viewModel.playback::togglePlayPause,
-                                    onStepPacket = viewModel::stepPacket
+                                    onStepPacket = viewModel::stepPacket,
+                                    onScanStep = viewModel::scanStep,
+                                    onSelectScanSpeed = viewModel::setPreviewScanSpeed,
+                                    onCustomScanSpeedTextChange = viewModel::setCustomScanSpeedText
                                 )
                             }
                             Box(modifier = Modifier.weight(0.55f).fillMaxHeight()) {
@@ -395,7 +411,7 @@ fun StudioAppRoot(viewModel: StudioViewModel) {
                                     contentAlignment = Alignment.Center
                                 ) {
                                     CdgMonitor(
-                                        argbPixels = viewModel.frameArgb,
+                                        argbPixels = frameArgb,
                                         frameRevision = frameRev,
                                         showTileGrid = activeTab == StudioTab.CANVAS && showTileGrid,
                                         showSafeArea = showSafeArea,
@@ -410,9 +426,15 @@ fun StudioAppRoot(viewModel: StudioViewModel) {
                                     isPlaying = isPlaying,
                                     positionMs = positionMs,
                                     durationMs = durationMs,
+                                    scanSpeed = previewScanSpeed,
+                                    isCustomScanSpeed = isCustomScanSpeed,
+                                    customScanSpeedText = customScanSpeedText,
                                     onSeekMs = viewModel::seekToMs,
                                     onTogglePlay = viewModel.playback::togglePlayPause,
-                                    onStepPacket = viewModel::stepPacket
+                                    onStepPacket = viewModel::stepPacket,
+                                    onScanStep = viewModel::scanStep,
+                                    onSelectScanSpeed = viewModel::setPreviewScanSpeed,
+                                    onCustomScanSpeedTextChange = viewModel::setCustomScanSpeedText
                                 )
                             }
                             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -630,12 +652,31 @@ private fun TransportDeck(
     isPlaying: Boolean,
     positionMs: Long,
     durationMs: Long,
+    scanSpeed: Float,
+    isCustomScanSpeed: Boolean,
+    customScanSpeedText: String,
     onSeekMs: (Long) -> Unit,
     onTogglePlay: () -> Unit,
-    onStepPacket: (Int) -> Unit
+    onStepPacket: (Int) -> Unit,
+    onScanStep: (Int) -> Unit,
+    onSelectScanSpeed: (Float, Boolean) -> Unit,
+    onCustomScanSpeedTextChange: (String) -> Unit
 ) {
+    val speedPresets = listOf(
+        0.5f to "0.5x",
+        1.0f to "1x",
+        2.0f to "2x",
+        4.0f to "4x",
+        8.0f to "8x"
+    )
+    val speedLabel = if (scanSpeed % 1f == 0f) {
+        "${scanSpeed.toInt()}x"
+    } else {
+        "${String.format(Locale.US, "%.2f", scanSpeed).trimEnd('0').trimEnd('.')}x"
+    }
+
     Surface(color = StudioPanel, shape = MaterialTheme.shapes.medium, modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)) {
+        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Slider(
                 value = if (durationMs > 0) positionMs.toFloat() / durationMs.toFloat() else 0f,
                 onValueChange = { onSeekMs((it * durationMs).toLong()) },
@@ -646,8 +687,8 @@ private fun TransportDeck(
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = { onStepPacket(-10) }, modifier = Modifier.testTag("step_back_10")) {
-                    Icon(Icons.Default.FastRewind, contentDescription = "Step -10 packets")
+                IconButton(onClick = { onScanStep(-1) }, modifier = Modifier.testTag("step_back_10")) {
+                    Icon(Icons.Default.FastRewind, contentDescription = "Scan backward ($speedLabel)")
                 }
                 IconButton(onClick = { onStepPacket(-1) }, modifier = Modifier.testTag("step_back_1")) {
                     Icon(Icons.Default.SkipPrevious, contentDescription = "Step -1 packet")
@@ -660,8 +701,72 @@ private fun TransportDeck(
                 IconButton(onClick = { onStepPacket(1) }, modifier = Modifier.testTag("step_fwd_1")) {
                     Icon(Icons.Default.SkipNext, contentDescription = "Step +1 packet")
                 }
-                IconButton(onClick = { onStepPacket(10) }, modifier = Modifier.testTag("step_fwd_10")) {
-                    Icon(Icons.Default.FastForward, contentDescription = "Step +10 packets")
+                IconButton(onClick = { onScanStep(1) }, modifier = Modifier.testTag("step_fwd_10")) {
+                    Icon(Icons.Default.FastForward, contentDescription = "Scan forward ($speedLabel)")
+                }
+            }
+
+            // Custom Preview Scan Speed strip
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Scan $speedLabel",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = PhosphorCyan,
+                    modifier = Modifier.padding(end = 2.dp).testTag("scan_speed_label")
+                )
+                speedPresets.forEach { (spd, label) ->
+                    val tag = "scan_speed_${label.replace('.', '_')}"
+                    FilterChip(
+                        selected = !isCustomScanSpeed && kotlin.math.abs(scanSpeed - spd) < 0.01f,
+                        onClick = { onSelectScanSpeed(spd, false) },
+                        label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                        modifier = Modifier.testTag(tag)
+                    )
+                }
+                FilterChip(
+                    selected = isCustomScanSpeed,
+                    onClick = { onSelectScanSpeed(scanSpeed, true) },
+                    label = { Text("Custom", style = MaterialTheme.typography.labelSmall) },
+                    modifier = Modifier.testTag("scan_speed_custom")
+                )
+            }
+
+            if (isCustomScanSpeed) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Slider(
+                        value = scanSpeed.coerceIn(0.25f, 20f),
+                        onValueChange = { raw ->
+                            val snapped = (raw * 4f).roundToInt() / 4f
+                            onSelectScanSpeed(snapped, true)
+                            onCustomScanSpeedTextChange(
+                                if (snapped % 1f == 0f) snapped.toInt().toString()
+                                else String.format(Locale.US, "%.2f", snapped).trimEnd('0').trimEnd('.')
+                            )
+                        },
+                        valueRange = 0.25f..20f,
+                        modifier = Modifier.weight(1f).height(28.dp).testTag("scan_speed_custom_slider")
+                    )
+                    OutlinedTextField(
+                        value = customScanSpeedText,
+                        onValueChange = { raw ->
+                            val filtered = raw.filter { it.isDigit() || it == '.' || it == ',' }
+                            onCustomScanSpeedTextChange(filtered)
+                        },
+                        label = { Text("x") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier.width(72.dp).testTag("scan_speed_custom_input")
+                    )
                 }
             }
         }

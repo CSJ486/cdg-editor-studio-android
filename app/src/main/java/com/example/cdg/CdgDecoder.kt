@@ -62,9 +62,13 @@ class CdgDecoder {
         when (packet.instruction) {
             CdgConstants.INSTR_MEMORY_PRESET -> {
                 val color = packet.dataByte(0) and 0x0F
-                // repeat = packet.dataByte(1) and 0x0F
-                pixels.fill(color.toByte())
-                borderColorIndex = color
+                val repeat = packet.dataByte(1) and 0x0F
+                if (repeat == 0) {
+                    pixels.fill(color.toByte())
+                    borderColorIndex = color
+                    hOffset = 0
+                    vOffset = 0
+                }
             }
 
             CdgConstants.INSTR_BORDER_PRESET -> {
@@ -219,22 +223,38 @@ class CdgDecoder {
         val hOff = hOffset
         val vOff = vOffset
         val trans = if (applyTransparency) transparentColorIndex else -1
+        val px = pixels
+        val pal = paletteArgb
 
         if (hOff == 0 && vOff == 0) {
-            for (i in 0 until CdgConstants.PIXEL_COUNT) {
-                val colorIdx = pixels[i].toInt() and 0x0F
-                out[i] = if (colorIdx == trans) 0x00000000 else paletteArgb[colorIdx]
+            if (trans < 0) {
+                for (i in 0 until CdgConstants.PIXEL_COUNT) {
+                    out[i] = pal[px[i].toInt() and 0x0F]
+                }
+            } else {
+                for (i in 0 until CdgConstants.PIXEL_COUNT) {
+                    val colorIdx = px[i].toInt() and 0x0F
+                    out[i] = if (colorIdx == trans) 0x00000000 else pal[colorIdx]
+                }
             }
         } else {
+            val borderIdx = borderColorIndex and 0x0F
+            val borderArgb = if (borderIdx == trans) 0x00000000 else pal[borderIdx]
             for (y in 0 until h) {
+                val dstRow = y * w
+                if (y < CdgConstants.SAFE_TOP || y >= CdgConstants.SAFE_BOTTOM) {
+                    out.fill(borderArgb, dstRow, dstRow + w)
+                    continue
+                }
                 val srcY = (y + vOff) % h
                 val srcRow = srcY * w
-                val dstRow = y * w
-                for (x in 0 until w) {
+                out.fill(borderArgb, dstRow, dstRow + CdgConstants.SAFE_LEFT)
+                for (x in CdgConstants.SAFE_LEFT until CdgConstants.SAFE_RIGHT) {
                     val srcX = (x + hOff) % w
-                    val colorIdx = pixels[srcRow + srcX].toInt() and 0x0F
-                    out[dstRow + x] = if (colorIdx == trans) 0x00000000 else paletteArgb[colorIdx]
+                    val colorIdx = px[srcRow + srcX].toInt() and 0x0F
+                    out[dstRow + x] = if (colorIdx == trans) 0x00000000 else pal[colorIdx]
                 }
+                out.fill(borderArgb, dstRow + CdgConstants.SAFE_RIGHT, dstRow + w)
             }
         }
     }
@@ -260,11 +280,13 @@ class CdgSnapshotCache(
     private var cachedPackets: List<CdgPacket> = emptyList()
     private val snapshots = ArrayList<CdgDecoderSnapshot>()
     private val decoder = CdgDecoder()
+    private var lastRenderedPacket: Int = -1
 
     fun setStream(packets: List<CdgPacket>) {
         cachedPackets = packets
         snapshots.clear()
         decoder.reset()
+        lastRenderedPacket = -1
         if (packets.isEmpty()) return
 
         snapshots.add(decoder.snapshot()) // index 0 (before packet 0)
@@ -274,24 +296,37 @@ class CdgSnapshotCache(
                 snapshots.add(decoder.snapshot())
             }
         }
+        decoder.restore(snapshots[0])
+        lastRenderedPacket = 0
     }
 
     /**
      * Renders state right after [packetCount] packets (0..cachedPackets.size) into [outArgb].
+     * Uses O(delta) incremental stepping during sequential playback and high-speed scanning.
      */
     fun renderAtPacket(packetCount: Int, outArgb: IntArray, applyTransparency: Boolean = false): CdgDecoder {
         val target = packetCount.coerceIn(0, cachedPackets.size)
         if (snapshots.isEmpty()) {
             decoder.reset()
+            lastRenderedPacket = 0
             decoder.renderArgb(outArgb, applyTransparency)
             return decoder
         }
-        val snapIdx = (target / intervalPackets).coerceIn(0, snapshots.lastIndex)
-        decoder.restore(snapshots[snapIdx])
-        val start = snapIdx * intervalPackets
-        for (i in start until target) {
-            decoder.processPacket(cachedPackets[i])
+
+        val current = lastRenderedPacket
+        if (current in 0..target && (target - current) <= intervalPackets) {
+            for (i in current until target) {
+                decoder.processPacket(cachedPackets[i])
+            }
+        } else {
+            val snapIdx = (target / intervalPackets).coerceIn(0, snapshots.lastIndex)
+            decoder.restore(snapshots[snapIdx])
+            val start = snapIdx * intervalPackets
+            for (i in start until target) {
+                decoder.processPacket(cachedPackets[i])
+            }
         }
+        lastRenderedPacket = target
         decoder.renderArgb(outArgb, applyTransparency)
         return decoder
     }
@@ -299,5 +334,11 @@ class CdgSnapshotCache(
     fun renderAtTimeMs(timeMs: Long, outArgb: IntArray, applyTransparency: Boolean = false): CdgDecoder {
         val packetCount = ((timeMs.coerceAtLeast(0L) * CdgConstants.PACKETS_PER_SECOND) / 1000L).toInt()
         return renderAtPacket(packetCount, outArgb, applyTransparency)
+    }
+
+    companion object {
+        fun build(packets: List<CdgPacket>, intervalPackets: Int = 150): CdgSnapshotCache {
+            return CdgSnapshotCache(intervalPackets).apply { setStream(packets) }
+        }
     }
 }

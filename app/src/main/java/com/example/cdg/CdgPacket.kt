@@ -34,6 +34,12 @@ class CdgPacket private constructor(private val bytes: ByteArray) {
         bytes.copyInto(dest, destinationOffset = offset)
     }
 
+    fun writeMaskedSubcodeTo(dest: ByteArray, offset: Int) {
+        for (i in 0 until CdgConstants.PACKET_SIZE) {
+            dest[offset + i] = (bytes[i].toInt() and CdgConstants.CDG_MASK).toByte()
+        }
+    }
+
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is CdgPacket) return false

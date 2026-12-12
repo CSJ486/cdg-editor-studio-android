@@ -51,18 +51,22 @@ fun CdgMonitor(
     onDragMove: ((Int, Int) -> Unit)? = null,
     onDragEnd: (() -> Unit)? = null
 ) {
-    val bitmap = remember {
-        Bitmap.createBitmap(
-            CdgConstants.SCREEN_WIDTH,
-            CdgConstants.SCREEN_HEIGHT,
-            Bitmap.Config.ARGB_8888
-        )
+    // Triple-buffered Bitmap ring so HWUI/Skia RenderThread never reads a Bitmap being mutated by setPixels
+    val bitmapRing = remember {
+        Array(3) {
+            Bitmap.createBitmap(
+                CdgConstants.SCREEN_WIDTH,
+                CdgConstants.SCREEN_HEIGHT,
+                Bitmap.Config.ARGB_8888
+            )
+        }
     }
 
-    // Copy pixels when frameRevision updates
-    val imageBitmap = remember(frameRevision) {
+    val imageBitmap = remember(frameRevision, argbPixels) {
+        val slot = ((frameRevision % bitmapRing.size) + bitmapRing.size) % bitmapRing.size
+        val target = bitmapRing[slot]
         if (argbPixels.size >= CdgConstants.PIXEL_COUNT) {
-            bitmap.setPixels(
+            target.setPixels(
                 argbPixels,
                 0,
                 CdgConstants.SCREEN_WIDTH,
@@ -72,7 +76,8 @@ fun CdgMonitor(
                 CdgConstants.SCREEN_HEIGHT
             )
         }
-        bitmap.asImageBitmap()
+        target.prepareToDraw()
+        target.asImageBitmap()
     }
 
     fun toCdgCoords(offset: Offset, size: IntSize): Pair<Int, Int> {
@@ -122,12 +127,14 @@ fun CdgMonitor(
             .border(1.5.dp, StudioBorder, RoundedCornerShape(10.dp))
     ) {
         Canvas(modifier = pointerModifier) {
+            val dstW = size.width.roundToInt().coerceAtLeast(1)
+            val dstH = size.height.roundToInt().coerceAtLeast(1)
             drawImage(
                 image = imageBitmap,
                 srcOffset = IntOffset.Zero,
                 srcSize = IntSize(CdgConstants.SCREEN_WIDTH, CdgConstants.SCREEN_HEIGHT),
                 dstOffset = IntOffset.Zero,
-                dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()),
+                dstSize = IntSize(dstW, dstH),
                 filterQuality = FilterQuality.None // Strict nearest-neighbor!
             )
 
