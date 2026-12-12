@@ -17,7 +17,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36])
+@Config(sdk = [36], qualifiers = "w411dp-h891dp-xxhdpi")
 class ExampleRobolectricTest {
 
     @get:Rule
@@ -57,13 +57,23 @@ class ExampleRobolectricTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("commit_canvas_layer_button").assertExists()
 
+        // Verify expandable custom scan speed controls in transport deck
+        composeRule.onNodeWithTag("scan_speed_toggle_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("scan_speed_4x").assertExists()
+        composeRule.onNodeWithTag("scan_speed_custom").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("scan_speed_custom_slider").assertExists()
+        composeRule.onNodeWithTag("scan_speed_toggle_button").performClick()
+        composeRule.waitForIdle()
+
         composeRule.onNodeWithTag("nav_lyrics").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("add_lyric_line_button").assertExists()
-        composeRule.onNodeWithTag("new_lyric_line_input").performTextInput("Hello Karaoke")
-        composeRule.onNodeWithTag("add_lyric_line_button").performClick()
+        composeRule.onNodeWithTag("add_lyric_line_button").performScrollTo().assertExists()
+        composeRule.onNodeWithTag("new_lyric_line_input").performScrollTo().performTextInput("Hello Karaoke")
+        composeRule.onNodeWithTag("add_lyric_line_button").performScrollTo().performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("tap_sync_button").assertExists()
+        composeRule.onNodeWithTag("tap_sync_button").performScrollTo().assertExists()
 
         composeRule.onNodeWithTag("nav_tools").performClick()
         composeRule.waitForIdle()

@@ -13,11 +13,13 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -29,7 +31,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Redo
@@ -260,6 +261,7 @@ fun StudioAppRoot(viewModel: StudioViewModel) {
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val isWideScreen = maxWidth >= 720.dp
+        val compactMonitorHeight = (maxHeight * 0.28f).coerceIn(132.dp, 190.dp)
 
         Scaffold(
             modifier = Modifier.fillMaxSize(),
@@ -403,11 +405,11 @@ fun StudioAppRoot(viewModel: StudioViewModel) {
                     } else {
                         Column(modifier = Modifier.weight(1f).fillMaxWidth()) {
                             Column(
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Box(
-                                    modifier = Modifier.fillMaxWidth().height(190.dp),
+                                    modifier = Modifier.fillMaxWidth().height(compactMonitorHeight),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     CdgMonitor(
@@ -647,6 +649,7 @@ private fun ActiveWorkspaceHost(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun TransportDeck(
     isPlaying: Boolean,
@@ -675,13 +678,32 @@ private fun TransportDeck(
         "${String.format(Locale.US, "%.2f", scanSpeed).trimEnd('0').trimEnd('.')}x"
     }
 
+    var showScanSpeedPanel by remember { mutableStateOf(false) }
+
     Surface(color = StudioPanel, shape = MaterialTheme.shapes.medium, modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Slider(
-                value = if (durationMs > 0) positionMs.toFloat() / durationMs.toFloat() else 0f,
-                onValueChange = { onSeekMs((it * durationMs).toLong()) },
-                modifier = Modifier.height(28.dp).testTag("preview_scrubber")
-            )
+        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Slider(
+                    value = if (durationMs > 0) positionMs.toFloat() / durationMs.toFloat() else 0f,
+                    onValueChange = { onSeekMs((it * durationMs).toLong()) },
+                    modifier = Modifier.weight(1f).height(28.dp).testTag("preview_scrubber")
+                )
+                TextButton(
+                    onClick = { showScanSpeedPanel = !showScanSpeedPanel },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                    modifier = Modifier.height(32.dp).testTag("scan_speed_toggle_button")
+                ) {
+                    Text(
+                        text = speedLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (showScanSpeedPanel || kotlin.math.abs(scanSpeed - 1f) > 0.01f) VuAmber else PhosphorCyan
+                    )
+                }
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceEvenly,
@@ -706,67 +728,60 @@ private fun TransportDeck(
                 }
             }
 
-            // Custom Preview Scan Speed strip
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Scan $speedLabel",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = PhosphorCyan,
-                    modifier = Modifier.padding(end = 2.dp).testTag("scan_speed_label")
-                )
-                speedPresets.forEach { (spd, label) ->
-                    val tag = "scan_speed_${label.replace('.', '_')}"
+            if (showScanSpeedPanel) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    speedPresets.forEach { (spd, label) ->
+                        val tag = "scan_speed_${label.replace('.', '_')}"
+                        FilterChip(
+                            selected = !isCustomScanSpeed && kotlin.math.abs(scanSpeed - spd) < 0.01f,
+                            onClick = { onSelectScanSpeed(spd, false) },
+                            label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                            modifier = Modifier.testTag(tag)
+                        )
+                    }
                     FilterChip(
-                        selected = !isCustomScanSpeed && kotlin.math.abs(scanSpeed - spd) < 0.01f,
-                        onClick = { onSelectScanSpeed(spd, false) },
-                        label = { Text(label, style = MaterialTheme.typography.labelSmall) },
-                        modifier = Modifier.testTag(tag)
+                        selected = isCustomScanSpeed,
+                        onClick = { onSelectScanSpeed(scanSpeed, true) },
+                        label = { Text("Custom", style = MaterialTheme.typography.labelSmall) },
+                        modifier = Modifier.testTag("scan_speed_custom")
                     )
                 }
-                FilterChip(
-                    selected = isCustomScanSpeed,
-                    onClick = { onSelectScanSpeed(scanSpeed, true) },
-                    label = { Text("Custom", style = MaterialTheme.typography.labelSmall) },
-                    modifier = Modifier.testTag("scan_speed_custom")
-                )
-            }
 
-            if (isCustomScanSpeed) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 2.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Slider(
-                        value = scanSpeed.coerceIn(0.25f, 20f),
-                        onValueChange = { raw ->
-                            val snapped = (raw * 4f).roundToInt() / 4f
-                            onSelectScanSpeed(snapped, true)
-                            onCustomScanSpeedTextChange(
-                                if (snapped % 1f == 0f) snapped.toInt().toString()
-                                else String.format(Locale.US, "%.2f", snapped).trimEnd('0').trimEnd('.')
-                            )
-                        },
-                        valueRange = 0.25f..20f,
-                        modifier = Modifier.weight(1f).height(28.dp).testTag("scan_speed_custom_slider")
-                    )
-                    OutlinedTextField(
-                        value = customScanSpeedText,
-                        onValueChange = { raw ->
-                            val filtered = raw.filter { it.isDigit() || it == '.' || it == ',' }
-                            onCustomScanSpeedTextChange(filtered)
-                        },
-                        label = { Text("x") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        modifier = Modifier.width(72.dp).testTag("scan_speed_custom_input")
-                    )
+                if (isCustomScanSpeed) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Slider(
+                            value = scanSpeed.coerceIn(0.25f, 20f),
+                            onValueChange = { raw ->
+                                val snapped = (raw * 4f).roundToInt() / 4f
+                                onSelectScanSpeed(snapped, true)
+                                onCustomScanSpeedTextChange(
+                                    if (snapped % 1f == 0f) snapped.toInt().toString()
+                                    else String.format(Locale.US, "%.2f", snapped).trimEnd('0').trimEnd('.')
+                                )
+                            },
+                            valueRange = 0.25f..20f,
+                            modifier = Modifier.weight(1f).height(28.dp).testTag("scan_speed_custom_slider")
+                        )
+                        OutlinedTextField(
+                            value = customScanSpeedText,
+                            onValueChange = { raw ->
+                                val filtered = raw.filter { it.isDigit() || it == '.' || it == ',' }
+                                onCustomScanSpeedTextChange(filtered)
+                            },
+                            label = { Text("x") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            modifier = Modifier.width(68.dp).testTag("scan_speed_custom_input")
+                        )
+                    }
                 }
             }
         }
