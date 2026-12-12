@@ -13,7 +13,7 @@ android {
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
   defaultConfig {
-    applicationId = "com.aistudio.cdgeditor.rtxkqz"
+    applicationId = "com.csj486.cdgeditorstudio"
     minSdk = providers.gradleProperty("minSdk").orNull?.toIntOrNull() ?: 26
     targetSdk = providers.gradleProperty("targetSdk").orNull?.toIntOrNull() ?: 28
     versionCode = providers.gradleProperty("versionCode").orNull?.toIntOrNull() ?: 1
