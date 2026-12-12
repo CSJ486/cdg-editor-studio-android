@@ -90,9 +90,11 @@ jobs:
           # Debug keystore required by debugConfig in app/build.gradle.kts
           if [ ! -f "debug.keystore" ]; then
             if [ -f "debug.keystore.base64" ]; then
-              base64 --decode debug.keystore.base64 > debug.keystore
+              tr -d '\r\n ' < debug.keystore.base64 | base64 --decode > debug.keystore
             else
               keytool -genkeypair \
+                -noprompt \
+                -storetype PKCS12 \
                 -keystore debug.keystore \
                 -storepass android \
                 -alias androiddebugkey \
@@ -100,14 +102,14 @@ jobs:
                 -keyalg RSA \
                 -keysize 2048 \
                 -validity 10000 \
-                -dname "CN=Android Debug,O=Android,C=US" >/dev/null 2>&1
+                -dname "CN=Android Debug,O=Android,C=US"
             fi
           fi
 
           # Release keystore: use repository secrets if configured, otherwise generate an ephemeral key in RUNNER_TEMP
           KEYSTORE_FILE="${RUNNER_TEMP}/my-upload-key.jks"
           if [ -n "${SIGNING_KEYSTORE_BASE64}" ] && [ -n "${SIGNING_STORE_PASSWORD}" ] && [ -n "${SIGNING_KEY_PASSWORD}" ]; then
-            printf '%s' "${SIGNING_KEYSTORE_BASE64}" | base64 --decode > "${KEYSTORE_FILE}"
+            printf '%s' "${SIGNING_KEYSTORE_BASE64}" | tr -d '\r\n ' | base64 --decode > "${KEYSTORE_FILE}"
             echo "KEYSTORE_PATH=${KEYSTORE_FILE}" >> "${GITHUB_ENV}"
             echo "STORE_PASSWORD=${SIGNING_STORE_PASSWORD}" >> "${GITHUB_ENV}"
             echo "KEY_PASSWORD=${SIGNING_KEY_PASSWORD}" >> "${GITHUB_ENV}"
@@ -116,6 +118,8 @@ jobs:
             echo "::add-mask::${FALLBACK_PASS}"
             rm -f "${KEYSTORE_FILE}"
             keytool -genkeypair \
+              -noprompt \
+              -storetype PKCS12 \
               -keystore "${KEYSTORE_FILE}" \
               -storepass "${FALLBACK_PASS}" \
               -alias upload \
@@ -123,7 +127,7 @@ jobs:
               -keyalg RSA \
               -keysize 2048 \
               -validity 10000 \
-              -dname "CN=CD+G Editor Studio,OU=CI,O=CDGStudio,C=US" >/dev/null 2>&1
+              -dname "CN=CDG Editor Studio,OU=CI,O=CDGStudio,C=US"
             echo "KEYSTORE_PATH=${KEYSTORE_FILE}" >> "${GITHUB_ENV}"
             echo "STORE_PASSWORD=${FALLBACK_PASS}" >> "${GITHUB_ENV}"
             echo "KEY_PASSWORD=${FALLBACK_PASS}" >> "${GITHUB_ENV}"
