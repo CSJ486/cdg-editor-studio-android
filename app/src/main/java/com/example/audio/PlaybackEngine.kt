@@ -49,7 +49,8 @@ class PlaybackEngine(
     private var tickerJob: Job? = null
     private var pendingSeekMs: Long? = null
     private var lastSeekRequestTimeMs: Long = 0L
-    private var lastExoSeekDispatchMs: Long = 0L
+    private var isUserScrubbing: Boolean = false
+    private var wantPlaying: Boolean = false
 
     private val isHighSpeedVisualScan: Boolean
         get() = _scanSpeed.value > MAX_AUDIO_SYNC_SPEED
@@ -58,15 +59,35 @@ class PlaybackEngine(
         exoPlayer.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (_hasAudioSource.value && !isHighSpeedVisualScan) {
-                    _isPlaying.value = isPlaying
+                    if (isPlaying) {
+                        _isPlaying.value = true
+                        if (tickerJob?.isActive != true) {
+                            startTicker()
+                        }
+                    } else if (!exoPlayer.playWhenReady || exoPlayer.playbackState == Player.STATE_ENDED) {
+                        // Do NOT kill playback/ticker during temporary STATE_BUFFERING from a seek!
+                        wantPlaying = false
+                        _isPlaying.value = false
+                        stopTicker()
+                    }
                 }
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_READY && exoPlayer.duration > 0) {
-                    _durationMs.value = exoPlayer.duration
-                } else if (playbackState == Player.STATE_ENDED && !isHighSpeedVisualScan) {
+                if (playbackState == Player.STATE_READY) {
+                    if (exoPlayer.duration > 0) {
+                        _durationMs.value = exoPlayer.duration
+                    }
+                    if (wantPlaying && !isHighSpeedVisualScan) {
+                        _isPlaying.value = true
+                        if (tickerJob?.isActive != true) {
+                            startTicker()
+                        }
+                    }
+                } else if (playbackState == Player.STATE_ENDED && !isHighSpeedVisualScan && !isUserScrubbing) {
+                    wantPlaying = false
                     _isPlaying.value = false
+                    stopTicker()
                 }
             }
 
@@ -75,9 +96,13 @@ class PlaybackEngine(
                 newPosition: Player.PositionInfo,
                 reason: Int
             ) {
-                if (reason == Player.DISCONTINUITY_REASON_SEEK) {
-                    pendingSeekMs = null
-                    _positionMs.value = newPosition.positionMs.coerceIn(0L, _durationMs.value)
+                if (reason == Player.DISCONTINUITY_REASON_SEEK && !isUserScrubbing) {
+                    val target = pendingSeekMs
+                    val reported = newPosition.positionMs.coerceIn(0L, _durationMs.value)
+                    if (target == null || kotlin.math.abs(reported - target) < 600L) {
+                        pendingSeekMs = null
+                        _positionMs.value = reported
+                    }
                 }
             }
         })
@@ -85,6 +110,9 @@ class PlaybackEngine(
 
     fun loadAudio(pathOrUri: String?, fallbackDurationMs: Long) {
         stopTicker()
+        wantPlaying = false
+        isUserScrubbing = false
+        pendingSeekMs = null
         _isPlaying.value = false
         _positionMs.value = 0L
         _durationMs.value = fallbackDurationMs.coerceAtLeast(1000L)
@@ -113,6 +141,8 @@ class PlaybackEngine(
     }
 
     fun play() {
+        wantPlaying = true
+        isUserScrubbing = false
         if (_positionMs.value >= _durationMs.value) {
             _positionMs.value = 0L
             if (_hasAudioSource.value) {
@@ -135,6 +165,8 @@ class PlaybackEngine(
     }
 
     fun pause() {
+        wantPlaying = false
+        isUserScrubbing = false
         if (_hasAudioSource.value) {
             exoPlayer.pause()
             exoPlayer.seekTo(_positionMs.value)
@@ -149,14 +181,22 @@ class PlaybackEngine(
 
     fun seekTo(ms: Long, isScrubbing: Boolean = false) {
         val clamped = ms.coerceIn(0L, _durationMs.value)
+        isUserScrubbing = isScrubbing
         _positionMs.value = clamped
         if (_hasAudioSource.value) {
-            val now = System.currentTimeMillis()
             pendingSeekMs = clamped
-            lastSeekRequestTimeMs = now
-            if (!isScrubbing || (now - lastExoSeekDispatchMs) >= 80L) {
-                lastExoSeekDispatchMs = now
+            lastSeekRequestTimeMs = System.currentTimeMillis()
+            if (!isScrubbing) {
+                // Dispatch a single clean ExoPlayer seek on tap/release so scrubbing never stalls the decoder
                 exoPlayer.seekTo(clamped)
+                if (wantPlaying && !isHighSpeedVisualScan) {
+                    if (!exoPlayer.playWhenReady) {
+                        exoPlayer.play()
+                    }
+                    if (tickerJob?.isActive != true) {
+                        startTicker()
+                    }
+                }
             }
         }
     }
@@ -205,22 +245,27 @@ class PlaybackEngine(
         tickerJob = scope.launch(Dispatchers.Main) {
             var lastNs = System.nanoTime()
             var fractionalMs = 0.0
-            while (isActive && _isPlaying.value) {
+            while (isActive && (_isPlaying.value || wantPlaying)) {
                 val nowNs = System.nanoTime()
                 val elapsedMs = ((nowNs - lastNs) / 1_000_000.0).coerceIn(0.0, 250.0)
                 lastNs = nowNs
 
-                if (_hasAudioSource.value && !isHighSpeedVisualScan) {
+                if (isUserScrubbing) {
+                    // Preserve smooth scrub preview position while user is dragging
+                    fractionalMs = 0.0
+                } else if (_hasAudioSource.value && !isHighSpeedVisualScan) {
                     val pSeek = pendingSeekMs
                     if (pSeek != null) {
                         val elapsed = System.currentTimeMillis() - lastSeekRequestTimeMs
-                        if (elapsed > 450L || kotlin.math.abs(exoPlayer.currentPosition - pSeek) < 120L) {
+                        val exoPos = exoPlayer.currentPosition.coerceIn(0L, _durationMs.value)
+                        val isReady = exoPlayer.playbackState == Player.STATE_READY
+                        if ((isReady && kotlin.math.abs(exoPos - pSeek) < 150L) || (isReady && elapsed > 900L)) {
                             pendingSeekMs = null
-                            _positionMs.value = exoPlayer.currentPosition.coerceIn(0L, _durationMs.value)
+                            _positionMs.value = exoPos
                         } else {
                             _positionMs.value = pSeek
                         }
-                    } else {
+                    } else if (exoPlayer.playbackState == Player.STATE_READY) {
                         _positionMs.value = exoPlayer.currentPosition.coerceIn(0L, _durationMs.value)
                     }
                     fractionalMs = 0.0
@@ -232,6 +277,7 @@ class PlaybackEngine(
                         val next = _positionMs.value + wholeDelta
                         if (next >= _durationMs.value) {
                             _positionMs.value = _durationMs.value
+                            wantPlaying = false
                             _isPlaying.value = false
                             if (_hasAudioSource.value) {
                                 exoPlayer.seekTo(_durationMs.value)

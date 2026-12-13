@@ -3,7 +3,6 @@ package com.example.ui.screens
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
@@ -13,6 +12,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -21,12 +21,13 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.FastRewind
@@ -49,9 +50,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -59,12 +64,14 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import com.example.cdg.CdgConstants
 import com.example.lyrics.LyricLine
 import com.example.lyrics.LyricVoice
@@ -83,6 +90,7 @@ import com.example.ui.theme.StudioPanelElevated
 import com.example.ui.theme.StudioTextSecondary
 import com.example.ui.theme.VuAmber
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -109,8 +117,13 @@ fun TimelineWorkspace(
     var zoom by remember { mutableFloatStateOf(1f) }
     var showOnsets by remember { mutableStateOf(true) }
     var autoFollowPlayhead by remember { mutableStateOf(true) }
+    var isDraggingTimelineItem by remember { mutableStateOf(false) }
+    var selectedLyricId by remember { mutableStateOf<String?>(null) }
     val scrollState = rememberScrollState()
     val density = LocalDensity.current
+
+    val latestOnSeekMs by rememberUpdatedState(onSeekMs)
+    val latestDurationMs by rememberUpdatedState(durationMs)
 
     val totalSec = (durationMs / 1000f).coerceAtLeast(5f)
     val pxPerSec = 56f * zoom
@@ -124,7 +137,13 @@ fun TimelineWorkspace(
     val pxToMs: (Float) -> Long = { px ->
         val w = trackWidthPx.coerceAtLeast(1f)
         val ratio = (px / w).coerceIn(0f, 1f)
-        (ratio * durationMs.coerceAtLeast(1L).toFloat()).toLong()
+        (ratio * durationMs.coerceAtLeast(1L).toFloat()).roundToLong()
+    }
+    // Signed pixel delta -> signed milliseconds (allows negative values for sliding LEFT / shortening!)
+    val deltaPxToMs: (Float) -> Long = { deltaPx ->
+        val w = trackWidthPx.coerceAtLeast(1f)
+        val dur = durationMs.coerceAtLeast(1L).toFloat()
+        if (deltaPx.isFinite()) ((deltaPx / w) * dur).roundToLong() else 0L
     }
 
     Column(
@@ -160,15 +179,22 @@ fun TimelineWorkspace(
                         }
                     }
 
-                    // Scrubber slider
+                    // Non-freezing scrubber slider with local scrub tracking
+                    var isScrubbingSlider by remember { mutableStateOf(false) }
+                    var sliderScrubMs by remember { mutableLongStateOf(positionMs) }
+                    val displayPosMs = if (isScrubbingSlider) sliderScrubMs else positionMs
                     Slider(
-                        value = if (durationMs > 0) positionMs.toFloat() / durationMs.toFloat() else 0f,
+                        value = if (durationMs > 0) (displayPosMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f,
                         onValueChange = { frac ->
-                            val targetMs = (frac * durationMs).toLong().coerceIn(0L, durationMs)
+                            val targetMs = (frac.coerceIn(0f, 1f) * durationMs).toLong().coerceIn(0L, durationMs)
+                            isScrubbingSlider = true
+                            sliderScrubMs = targetMs
                             onSeekMs(targetMs, true)
                         },
                         onValueChangeFinished = {
-                            onSeekMs(positionMs, false)
+                            val finalMs = sliderScrubMs.coerceIn(0L, durationMs)
+                            isScrubbingSlider = false
+                            onSeekMs(finalMs, false)
                         },
                         modifier = Modifier
                             .weight(1f)
@@ -177,7 +203,7 @@ fun TimelineWorkspace(
                     )
 
                     Text(
-                        text = "${formatMsShort(positionMs)} / ${formatMsShort(durationMs)}",
+                        text = "${formatMsShort(displayPosMs)} / ${formatMsShort(durationMs)}",
                         style = MaterialTheme.typography.labelMedium,
                         color = PhosphorCyan
                     )
@@ -338,26 +364,48 @@ fun TimelineWorkspace(
                 ) {
                     val viewportWidthPx = constraints.maxWidth.toFloat()
                     val playX = msToPx(positionMs)
+                    val latestPlayX by rememberUpdatedState(playX)
+                    val latestIsPlaying by rememberUpdatedState(isPlaying)
+                    val latestAutoFollow by rememberUpdatedState(autoFollowPlayhead)
+                    val latestIsDragging by rememberUpdatedState(isDraggingTimelineItem)
 
-                    // Auto-follow: smoothly scrolls the timeline so the white line stays in the viewport while playing!
-                    LaunchedEffect(positionMs, isPlaying, autoFollowPlayhead, trackWidthPx, viewportWidthPx) {
-                        if (isPlaying && autoFollowPlayhead && viewportWidthPx > 0f && viewportWidthPx.isFinite() && playX.isFinite()) {
-                            val maxScroll = scrollState.maxValue.toFloat().coerceAtLeast(0f)
-                            if (maxScroll > 0f) {
-                                val targetScroll = (playX - viewportWidthPx * 0.35f)
-                                    .coerceIn(0f, maxScroll)
-                                    .roundToInt()
-                                if (kotlin.math.abs(scrollState.value - targetScroll) > 4) {
-                                    scrollState.scrollTo(targetScroll)
+                    // Smooth auto-follow via snapshotFlow (zero coroutine restart churn at 60fps):
+                    // - While playing: continuously keeps the moving white line framed at ~35% viewport width
+                    // - While paused: scrolls the white line into view if an external seek jumps off-screen
+                    LaunchedEffect(trackWidthPx, viewportWidthPx) {
+                        snapshotFlow { Triple(latestPlayX, latestIsPlaying, latestAutoFollow) }
+                            .distinctUntilChanged()
+                            .collect { (currentPlayX, playingNow, followEnabled) ->
+                                if (!followEnabled || latestIsDragging) return@collect
+                                if (!viewportWidthPx.isFinite() || viewportWidthPx <= 0f || !currentPlayX.isFinite()) return@collect
+                                val maxScroll = scrollState.maxValue.toFloat().coerceAtLeast(0f)
+                                if (maxScroll <= 0f) return@collect
+
+                                if (playingNow) {
+                                    val targetScroll = (currentPlayX - viewportWidthPx * 0.35f)
+                                        .coerceIn(0f, maxScroll)
+                                        .roundToInt()
+                                    if (kotlin.math.abs(scrollState.value - targetScroll) > 2) {
+                                        scrollState.scrollTo(targetScroll)
+                                    }
+                                } else {
+                                    val margin = viewportWidthPx * 0.12f
+                                    val visibleLeft = scrollState.value.toFloat() + margin
+                                    val visibleRight = scrollState.value.toFloat() + viewportWidthPx - margin
+                                    if (currentPlayX < visibleLeft || currentPlayX > visibleRight) {
+                                        val targetScroll = (currentPlayX - viewportWidthPx * 0.35f)
+                                            .coerceIn(0f, maxScroll)
+                                            .roundToInt()
+                                        scrollState.scrollTo(targetScroll)
+                                    }
                                 }
                             }
-                        }
                     }
 
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .horizontalScroll(scrollState)
+                            .horizontalScroll(scrollState, enabled = !isDraggingTimelineItem)
                     ) {
                         Box(
                             modifier = Modifier.width(trackWidthDp)
@@ -376,23 +424,29 @@ fun TimelineWorkspace(
                                         .background(StudioObsidian)
                                         .pointerInput(durationMs, trackWidthPx) {
                                             detectTapGestures { offset ->
-                                                onSeekMs(pxToMs(offset.x).coerceIn(0L, durationMs), false)
+                                                latestOnSeekMs(pxToMs(offset.x).coerceIn(0L, latestDurationMs), false)
                                             }
                                         }
                                         .pointerInput(durationMs, trackWidthPx) {
+                                            var lastDragMs = 0L
                                             detectHorizontalDragGestures(
                                                 onDragStart = { offset ->
-                                                    onSeekMs(pxToMs(offset.x).coerceIn(0L, durationMs), true)
+                                                    isDraggingTimelineItem = true
+                                                    lastDragMs = pxToMs(offset.x).coerceIn(0L, latestDurationMs)
+                                                    latestOnSeekMs(lastDragMs, true)
                                                 },
                                                 onHorizontalDrag = { change, _ ->
                                                     change.consume()
-                                                    onSeekMs(pxToMs(change.position.x).coerceIn(0L, durationMs), true)
+                                                    lastDragMs = pxToMs(change.position.x).coerceIn(0L, latestDurationMs)
+                                                    latestOnSeekMs(lastDragMs, true)
                                                 },
                                                 onDragEnd = {
-                                                    onSeekMs(positionMs, false)
+                                                    isDraggingTimelineItem = false
+                                                    latestOnSeekMs(lastDragMs, false)
                                                 },
                                                 onDragCancel = {
-                                                    onSeekMs(positionMs, false)
+                                                    isDraggingTimelineItem = false
+                                                    latestOnSeekMs(lastDragMs, false)
                                                 }
                                             )
                                         }
@@ -414,23 +468,29 @@ fun TimelineWorkspace(
                                         .background(StudioObsidian)
                                         .pointerInput(durationMs, trackWidthPx) {
                                             detectTapGestures { offset ->
-                                                onSeekMs(pxToMs(offset.x).coerceIn(0L, durationMs), false)
+                                                latestOnSeekMs(pxToMs(offset.x).coerceIn(0L, latestDurationMs), false)
                                             }
                                         }
                                         .pointerInput(durationMs, trackWidthPx) {
+                                            var lastDragMs = 0L
                                             detectHorizontalDragGestures(
                                                 onDragStart = { offset ->
-                                                    onSeekMs(pxToMs(offset.x).coerceIn(0L, durationMs), true)
+                                                    isDraggingTimelineItem = true
+                                                    lastDragMs = pxToMs(offset.x).coerceIn(0L, latestDurationMs)
+                                                    latestOnSeekMs(lastDragMs, true)
                                                 },
                                                 onHorizontalDrag = { change, _ ->
                                                     change.consume()
-                                                    onSeekMs(pxToMs(change.position.x).coerceIn(0L, durationMs), true)
+                                                    lastDragMs = pxToMs(change.position.x).coerceIn(0L, latestDurationMs)
+                                                    latestOnSeekMs(lastDragMs, true)
                                                 },
                                                 onDragEnd = {
-                                                    onSeekMs(positionMs, false)
+                                                    isDraggingTimelineItem = false
+                                                    latestOnSeekMs(lastDragMs, false)
                                                 },
                                                 onDragCancel = {
-                                                    onSeekMs(positionMs, false)
+                                                    isDraggingTimelineItem = false
+                                                    latestOnSeekMs(lastDragMs, false)
                                                 }
                                             )
                                         }
@@ -456,7 +516,7 @@ fun TimelineWorkspace(
                                     }
                                 }
 
-                                // 3. Lyrics Track (draggable + trimmable)
+                                // 3. Lyrics Track (draggable left/right + trimmable)
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -465,7 +525,7 @@ fun TimelineWorkspace(
                                 ) {
                                     project.lyricLines.filter { it.isTimed }.forEach { line ->
                                         val xPx = msToPx(line.startMs)
-                                        val wPx = msToPx((line.endMs - line.startMs).coerceAtLeast(450L)).coerceAtLeast(36f)
+                                        val wPx = msToPx((line.endMs - line.startMs).coerceAtLeast(450L)).coerceAtLeast(44f)
                                         val chipColor = when {
                                             line.isClearLine -> ClipCrimson
                                             line.voice == LyricVoice.MALE -> PhosphorCyan
@@ -474,28 +534,42 @@ fun TimelineWorkspace(
                                             else -> SignalEmerald
                                         }
                                         DraggableTimelineBlock(
+                                            blockId = line.id,
                                             label = if (line.isClearLine) "CLR" else line.text,
                                             subBadge = if (line.hasEstimatedTiming) "EST" else null,
                                             accent = chipColor,
+                                            isSelected = selectedLyricId == line.id,
                                             xPx = xPx,
                                             widthPx = wPx,
                                             heightDp = 38.dp,
+                                            onDraggingChanged = { dragging ->
+                                                isDraggingTimelineItem = dragging
+                                                if (dragging) selectedLyricId = line.id
+                                            },
                                             onDragDelta = { deltaPx ->
-                                                val deltaMs = pxToMs(deltaPx)
-                                                val newStart = (line.startMs + deltaMs).coerceAtLeast(0L)
+                                                val deltaMs = deltaPxToMs(deltaPx)
                                                 val dur = (line.endMs - line.startMs).coerceAtLeast(200L)
+                                                val maxStart = (durationMs - 200L).coerceAtLeast(0L)
+                                                val newStart = (line.startMs + deltaMs).coerceIn(0L, maxStart)
                                                 onDragLyricLine(line.id, newStart, newStart + dur)
+                                                selectedLyricId = line.id
                                             },
                                             onTrimEndDelta = { deltaPx ->
-                                                val newEnd = (line.endMs + pxToMs(deltaPx)).coerceAtLeast(line.startMs + 200L)
+                                                val deltaMs = deltaPxToMs(deltaPx)
+                                                val newEnd = (line.endMs + deltaMs).coerceAtLeast(line.startMs + 200L)
                                                 onDragLyricLine(line.id, line.startMs, newEnd)
+                                                selectedLyricId = line.id
                                             },
-                                            onTap = { onSeekMs(line.startMs, false) }
+                                            onTap = {
+                                                selectedLyricId = line.id
+                                                onSeekMs(line.startMs, false)
+                                            },
+                                            testTag = "timeline_lyric_block_${line.id}"
                                         )
                                     }
                                 }
 
-                                // 4. Graphic Layers Track (draggable + trimmable)
+                                // 4. Graphic Layers Track (draggable left/right + trimmable)
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -504,20 +578,23 @@ fun TimelineWorkspace(
                                 ) {
                                     project.graphicLayers.forEach { layer ->
                                         val xPx = msToPx(layer.timeMs)
-                                        val wPx = msToPx(layer.durationMs.coerceAtLeast(600L)).coerceAtLeast(44f)
+                                        val wPx = msToPx(layer.durationMs.coerceAtLeast(600L)).coerceAtLeast(48f)
                                         DraggableTimelineBlock(
+                                            blockId = layer.id,
                                             label = layer.name,
                                             subBadge = layer.transition.name.take(3),
                                             accent = VuAmber,
+                                            isSelected = false,
                                             xPx = xPx,
                                             widthPx = wPx,
                                             heightDp = 34.dp,
+                                            onDraggingChanged = { dragging -> isDraggingTimelineItem = dragging },
                                             onDragDelta = { deltaPx ->
-                                                val newStart = (layer.timeMs + pxToMs(deltaPx)).coerceAtLeast(0L)
+                                                val newStart = (layer.timeMs + deltaPxToMs(deltaPx)).coerceAtLeast(0L)
                                                 onDragGraphicLayer(layer.id, newStart, layer.durationMs)
                                             },
                                             onTrimEndDelta = { deltaPx ->
-                                                val newDur = (layer.durationMs + pxToMs(deltaPx)).coerceAtLeast(300L)
+                                                val newDur = (layer.durationMs + deltaPxToMs(deltaPx)).coerceAtLeast(300L)
                                                 onDragGraphicLayer(layer.id, layer.timeMs, newDur)
                                             },
                                             onTap = { onSeekMs(layer.timeMs, false) }
@@ -535,16 +612,19 @@ fun TimelineWorkspace(
                                     project.paletteEvents.forEach { pe ->
                                         val xPx = msToPx(pe.timeMs)
                                         val spanMs = (pe.fadeDurationMs + pe.cycleSteps * pe.cycleIntervalMs).toLong().coerceAtLeast(400L)
-                                        val wPx = msToPx(spanMs).coerceAtLeast(38f)
+                                        val wPx = msToPx(spanMs).coerceAtLeast(42f)
                                         DraggableTimelineBlock(
+                                            blockId = pe.id,
                                             label = if (pe.fadeDurationMs > 0) "Fade" else "Pal",
                                             subBadge = if (pe.cycleSteps > 0) "CYC" else null,
                                             accent = DuetMagenta,
+                                            isSelected = false,
                                             xPx = xPx,
                                             widthPx = wPx,
                                             heightDp = 28.dp,
+                                            onDraggingChanged = { dragging -> isDraggingTimelineItem = dragging },
                                             onDragDelta = { deltaPx ->
-                                                onDragPaletteEvent(pe.id, (pe.timeMs + pxToMs(deltaPx)).coerceAtLeast(0L))
+                                                onDragPaletteEvent(pe.id, (pe.timeMs + deltaPxToMs(deltaPx)).coerceAtLeast(0L))
                                             },
                                             onTrimEndDelta = null,
                                             onTap = { onSeekMs(pe.timeMs, false) }
@@ -562,14 +642,17 @@ fun TimelineWorkspace(
                                     project.clearEvents.forEach { ce ->
                                         val xPx = msToPx(ce.timeMs)
                                         DraggableTimelineBlock(
+                                            blockId = ce.id,
                                             label = "CLR #${ce.colorIndex}",
                                             subBadge = null,
                                             accent = ClipCrimson,
+                                            isSelected = false,
                                             xPx = xPx,
-                                            widthPx = 56f,
+                                            widthPx = 60f,
                                             heightDp = 28.dp,
+                                            onDraggingChanged = { dragging -> isDraggingTimelineItem = dragging },
                                             onDragDelta = { deltaPx ->
-                                                onDragClearEvent(ce.id, (ce.timeMs + pxToMs(deltaPx)).coerceAtLeast(0L))
+                                                onDragClearEvent(ce.id, (ce.timeMs + deltaPxToMs(deltaPx)).coerceAtLeast(0L))
                                             },
                                             onTrimEndDelta = null,
                                             onTap = { onSeekMs(ce.timeMs, false) },
@@ -586,7 +669,7 @@ fun TimelineWorkspace(
                                         .background(StudioObsidian)
                                         .pointerInput(durationMs, trackWidthPx) {
                                             detectTapGestures { offset ->
-                                                val tMs = pxToMs(offset.x).coerceIn(0L, durationMs)
+                                                val tMs = pxToMs(offset.x).coerceIn(0L, latestDurationMs)
                                                 onOpenPacketInspectorAt(((tMs * CdgConstants.PACKETS_PER_SECOND) / 1000L).toInt())
                                             }
                                         }
@@ -614,37 +697,40 @@ fun TimelineWorkspace(
 
                             // Prominent Glowing White Playhead Line Overlay following playback
                             Canvas(
-                                modifier = Modifier.matchParentSize()
+                                modifier = Modifier
+                                    .matchParentSize()
+                                    .testTag("timeline_playhead_line")
                             ) {
-                                // Soft outer glow line
+                                val clampedX = playX.coerceIn(0f, size.width)
+                                // Soft outer glow beam
                                 drawLine(
-                                    color = Color(0x66FFFFFF),
-                                    start = Offset(playX, 0f),
-                                    end = Offset(playX, size.height),
-                                    strokeWidth = 6.dp.toPx()
+                                    color = Color(0x77FFFFFF),
+                                    start = Offset(clampedX, 0f),
+                                    end = Offset(clampedX, size.height),
+                                    strokeWidth = 7.dp.toPx()
                                 )
-                                // Crisp white core line
+                                // Crisp pure white core line spanning all tracks
                                 drawLine(
                                     color = Color.White,
-                                    start = Offset(playX, 0f),
-                                    end = Offset(playX, size.height),
+                                    start = Offset(clampedX, 0f),
+                                    end = Offset(clampedX, size.height),
                                     strokeWidth = 2.5.dp.toPx()
                                 )
 
                                 // Top playhead needle / cap on the ruler
                                 val needlePath = Path().apply {
-                                    moveTo(playX - 9.dp.toPx(), 0f)
-                                    lineTo(playX + 9.dp.toPx(), 0f)
-                                    lineTo(playX, 16.dp.toPx())
+                                    moveTo(clampedX - 9.dp.toPx(), 0f)
+                                    lineTo(clampedX + 9.dp.toPx(), 0f)
+                                    lineTo(clampedX, 16.dp.toPx())
                                     close()
                                 }
                                 drawPath(needlePath, Color.White)
 
                                 // Bottom playhead anchor
                                 val bottomAnchorPath = Path().apply {
-                                    moveTo(playX - 6.dp.toPx(), size.height)
-                                    lineTo(playX + 6.dp.toPx(), size.height)
-                                    lineTo(playX, size.height - 10.dp.toPx())
+                                    moveTo(clampedX - 6.dp.toPx(), size.height)
+                                    lineTo(clampedX + 6.dp.toPx(), size.height)
+                                    lineTo(clampedX, size.height - 10.dp.toPx())
                                     close()
                                 }
                                 drawPath(bottomAnchorPath, Color.White)
@@ -657,23 +743,24 @@ fun TimelineWorkspace(
                                     .offset { IntOffset(handleX, 0) }
                                     .size(48.dp, 28.dp)
                                     .pointerInput(durationMs, trackWidthPx) {
+                                        var dragPx = 0f
                                         detectHorizontalDragGestures(
-                                            onDragStart = { offset ->
-                                                val basePx = if (playX.isFinite()) playX else 0f
-                                                val target = pxToMs(basePx + offset.x - with(density) { 24.dp.toPx() }).coerceIn(0L, durationMs)
-                                                onSeekMs(target, true)
+                                            onDragStart = {
+                                                isDraggingTimelineItem = true
+                                                dragPx = if (latestPlayX.isFinite()) latestPlayX else 0f
                                             },
                                             onHorizontalDrag = { change, dragAmount ->
                                                 change.consume()
-                                                val basePx = if (playX.isFinite()) playX else 0f
-                                                val newPx = (basePx + dragAmount).coerceIn(0f, trackWidthPx)
-                                                onSeekMs(pxToMs(newPx).coerceIn(0L, durationMs), true)
+                                                dragPx = (dragPx + dragAmount).coerceIn(0f, trackWidthPx)
+                                                latestOnSeekMs(pxToMs(dragPx).coerceIn(0L, latestDurationMs), true)
                                             },
                                             onDragEnd = {
-                                                onSeekMs(positionMs, false)
+                                                isDraggingTimelineItem = false
+                                                latestOnSeekMs(pxToMs(dragPx).coerceIn(0L, latestDurationMs), false)
                                             },
                                             onDragCancel = {
-                                                onSeekMs(positionMs, false)
+                                                isDraggingTimelineItem = false
+                                                latestOnSeekMs(pxToMs(dragPx).coerceIn(0L, latestDurationMs), false)
                                             }
                                         )
                                     }
@@ -682,6 +769,132 @@ fun TimelineWorkspace(
                         }
                     }
                 }
+            }
+        }
+
+        // Selected Lyric Fine-Tune Sync Bar (placed below the tracks so selecting/dragging never jumps the track)
+        val selectedLine = project.lyricLines.firstOrNull { it.id == selectedLyricId && it.isTimed }
+        if (selectedLine != null) {
+            SelectedLyricSyncBar(
+                line = selectedLine,
+                playheadMs = positionMs,
+                durationMs = durationMs,
+                onUpdateLineTiming = { newStart, newEnd ->
+                    onDragLyricLine(selectedLine.id, newStart, newEnd)
+                },
+                onDismiss = { selectedLyricId = null }
+            )
+        }
+
+        Spacer(Modifier.height(16.dp))
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SelectedLyricSyncBar(
+    line: LyricLine,
+    playheadMs: Long,
+    durationMs: Long,
+    onUpdateLineTiming: (Long, Long) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val lineDur = (line.endMs - line.startMs).coerceAtLeast(200L)
+    val maxStart = (durationMs - 200L).coerceAtLeast(0L)
+    Surface(
+        color = StudioPanelElevated,
+        shape = MaterialTheme.shapes.medium,
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, SignalEmerald.copy(alpha = 0.6f), MaterialTheme.shapes.medium)
+            .testTag("timeline_selected_lyric_card")
+    ) {
+        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (line.isClearLine) "<TIMED CLEAR>" else line.text,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "Sync: ${formatMsShort(line.startMs)} → ${formatMsShort(line.endMs)} (${lineDur}ms)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SignalEmerald,
+                        modifier = Modifier.testTag("timeline_selected_lyric_timing")
+                    )
+                }
+                IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+                    Icon(Icons.Default.Close, contentDescription = "Close lyric sync bar", modifier = Modifier.size(16.dp))
+                }
+            }
+            val compactPad = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        val nextStart = (line.startMs - 500L).coerceIn(0L, maxStart)
+                        onUpdateLineTiming(nextStart, nextStart + lineDur)
+                    },
+                    contentPadding = compactPad,
+                    modifier = Modifier.testTag("timeline_nudge_left_500")
+                ) { Text("-0.5s") }
+                OutlinedButton(
+                    onClick = {
+                        val nextStart = (line.startMs - 100L).coerceIn(0L, maxStart)
+                        onUpdateLineTiming(nextStart, nextStart + lineDur)
+                    },
+                    contentPadding = compactPad,
+                    modifier = Modifier.testTag("timeline_nudge_left_100")
+                ) { Text("-0.1s") }
+                OutlinedButton(
+                    onClick = {
+                        val nextStart = (line.startMs + 100L).coerceIn(0L, maxStart)
+                        onUpdateLineTiming(nextStart, nextStart + lineDur)
+                    },
+                    contentPadding = compactPad,
+                    modifier = Modifier.testTag("timeline_nudge_right_100")
+                ) { Text("+0.1s") }
+                OutlinedButton(
+                    onClick = {
+                        val nextStart = (line.startMs + 500L).coerceIn(0L, maxStart)
+                        onUpdateLineTiming(nextStart, nextStart + lineDur)
+                    },
+                    contentPadding = compactPad,
+                    modifier = Modifier.testTag("timeline_nudge_right_500")
+                ) { Text("+0.5s") }
+                FilledTonalButton(
+                    onClick = {
+                        val nextStart = playheadMs.coerceIn(0L, maxStart)
+                        onUpdateLineTiming(nextStart, nextStart + lineDur)
+                    },
+                    contentPadding = compactPad,
+                    modifier = Modifier.testTag("timeline_move_to_playhead")
+                ) { Text("Set @Line") }
+                OutlinedButton(
+                    onClick = {
+                        val nextEnd = (line.endMs - 200L).coerceAtLeast(line.startMs + 200L)
+                        onUpdateLineTiming(line.startMs, nextEnd)
+                    },
+                    contentPadding = compactPad,
+                    modifier = Modifier.testTag("timeline_trim_shorter")
+                ) { Text("Dur -0.2s") }
+                OutlinedButton(
+                    onClick = {
+                        onUpdateLineTiming(line.startMs, line.endMs + 200L)
+                    },
+                    contentPadding = compactPad,
+                    modifier = Modifier.testTag("timeline_trim_longer")
+                ) { Text("Dur +0.2s") }
             }
         }
     }
@@ -707,81 +920,176 @@ private fun TrackHeader(title: String, height: androidx.compose.ui.unit.Dp, acce
 
 @Composable
 private fun DraggableTimelineBlock(
+    blockId: String,
     label: String,
     subBadge: String?,
     accent: Color,
+    isSelected: Boolean,
     xPx: Float,
     widthPx: Float,
     heightDp: androidx.compose.ui.unit.Dp,
+    onDraggingChanged: (Boolean) -> Unit,
     onDragDelta: (Float) -> Unit,
     onTrimEndDelta: ((Float) -> Unit)?,
     onTap: () -> Unit,
-    onDelete: (() -> Unit)? = null
+    onDelete: (() -> Unit)? = null,
+    testTag: String? = null
 ) {
-    val widthDp = with(LocalDensity.current) { widthPx.toDp() }
-    var dragAccum by remember(xPx) { mutableFloatStateOf(0f) }
+    val density = LocalDensity.current
+    var dragAccum by remember(blockId, xPx) { mutableFloatStateOf(0f) }
+    var trimAccum by remember(blockId, widthPx) { mutableFloatStateOf(0f) }
+    var isDragging by remember(blockId) { mutableStateOf(false) }
 
-    Row(
+    val currentXPx by rememberUpdatedState(xPx)
+    val currentOnDragDelta by rememberUpdatedState(onDragDelta)
+    val currentOnTrimEndDelta by rememberUpdatedState(onTrimEndDelta)
+    val currentOnTap by rememberUpdatedState(onTap)
+    val currentOnDraggingChanged by rememberUpdatedState(onDraggingChanged)
+
+    val baseWidthDp = with(density) { widthPx.coerceAtLeast(28f).toDp() }
+    val liveWidthDp = with(density) { (widthPx + trimAccum).coerceAtLeast(28f).toDp() }
+    val clampedTranslationX = ((xPx + dragAccum).coerceAtLeast(0f)) - xPx
+    val trimHandleWidth = if (baseWidthDp >= 48.dp) 14.dp else 10.dp
+
+    // Outer Box stays at static (xPx, baseWidthDp) during the gesture so pointerInput
+    // receives exact, oscillation-free screen-pixel drag deltas.
+    Box(
         modifier = Modifier
-            .offset { IntOffset((xPx + dragAccum).roundToInt(), 3) }
-            .width(widthDp)
+            .offset { IntOffset(xPx.roundToInt(), 3) }
+            .zIndex(if (isDragging) 10f else if (isSelected) 5f else 0f)
+            .width(baseWidthDp)
             .height(heightDp)
-            .clip(RoundedCornerShape(6.dp))
-            .background(accent.copy(alpha = 0.22f))
-            .border(1.dp, accent, RoundedCornerShape(6.dp))
-            .pointerInput(xPx) {
-                detectTapGestures(onTap = { onTap() })
+            .pointerInput(blockId) {
+                detectTapGestures(onTap = { currentOnTap() })
             }
-            .pointerInput(xPx) {
-                detectDragGestures(
-                    onDrag = { change, dragAmount ->
+            .pointerInput(blockId) {
+                detectHorizontalDragGestures(
+                    onDragStart = {
+                        isDragging = true
+                        currentOnDraggingChanged(true)
+                    },
+                    onHorizontalDrag = { change, dragAmount ->
                         change.consume()
-                        dragAccum += dragAmount.x
+                        val minAccum = -currentXPx
+                        dragAccum = (dragAccum + dragAmount).coerceAtLeast(minAccum)
                     },
                     onDragEnd = {
-                        if (dragAccum != 0f) {
-                            onDragDelta(dragAccum)
-                            dragAccum = 0f
+                        val committed = dragAccum
+                        dragAccum = 0f
+                        isDragging = false
+                        currentOnDraggingChanged(false)
+                        if (committed != 0f) {
+                            currentOnDragDelta(committed)
                         }
                     },
-                    onDragCancel = { dragAccum = 0f }
+                    onDragCancel = {
+                        val committed = dragAccum
+                        dragAccum = 0f
+                        isDragging = false
+                        currentOnDraggingChanged(false)
+                        if (committed != 0f) {
+                            currentOnDragDelta(committed)
+                        }
+                    }
                 )
             }
-            .padding(horizontal = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
+            .then(if (testTag != null) Modifier.testTag(testTag) else Modifier),
+        contentAlignment = Alignment.CenterStart
     ) {
-        Text(
-            text = if (subBadge != null) "[$subBadge] $label" else label,
-            style = MaterialTheme.typography.labelSmall,
-            color = Color.White,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f)
-        )
+        // Visual representation translates/resizes smoothly without mutating pointer coordinates
+        Row(
+            modifier = Modifier
+                .wrapContentWidth(align = Alignment.Start, unbounded = true)
+                .graphicsLayer { translationX = clampedTranslationX }
+                .width(liveWidthDp)
+                .height(heightDp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(accent.copy(alpha = if (isDragging || isSelected) 0.42f else 0.24f))
+                .border(
+                    width = if (isDragging || isSelected) 2.dp else 1.dp,
+                    color = if (isDragging) Color.White else accent,
+                    shape = RoundedCornerShape(6.dp)
+                )
+                .padding(start = 5.dp, end = 0.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = if (subBadge != null) "[$subBadge] $label" else label,
+                style = MaterialTheme.typography.labelSmall,
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 3.dp)
+            )
+            if (onDelete != null) {
+                Spacer(Modifier.width(20.dp))
+            }
+            if (onTrimEndDelta != null) {
+                Box(
+                    modifier = Modifier
+                        .width(trimHandleWidth)
+                        .height(heightDp)
+                        .background(accent.copy(alpha = 0.8f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(2.dp)
+                            .height(14.dp)
+                            .background(Color.White.copy(alpha = 0.9f), RoundedCornerShape(1.dp))
+                    )
+                }
+            }
+        }
+
         if (onDelete != null) {
-            IconButton(onClick = onDelete, modifier = Modifier.size(20.dp)) {
+            IconButton(
+                onClick = onDelete,
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .size(20.dp)
+            ) {
                 Icon(Icons.Default.Delete, contentDescription = "Delete", modifier = Modifier.size(12.dp), tint = ClipCrimson)
             }
         }
+
         if (onTrimEndDelta != null) {
             Box(
                 modifier = Modifier
-                    .width(10.dp)
+                    .align(Alignment.CenterEnd)
+                    .width(trimHandleWidth)
                     .height(heightDp)
-                    .background(accent.copy(alpha = 0.7f))
-                    .pointerInput(widthPx) {
-                        var trimAccum = 0f
-                        detectDragGestures(
-                            onDrag = { change, dragAmount ->
+                    .pointerInput(blockId) {
+                        detectHorizontalDragGestures(
+                            onDragStart = {
+                                isDragging = true
+                                currentOnDraggingChanged(true)
+                            },
+                            onHorizontalDrag = { change, dragAmount ->
                                 change.consume()
-                                trimAccum += dragAmount.x
+                                trimAccum += dragAmount
                             },
                             onDragEnd = {
-                                if (trimAccum != 0f) onTrimEndDelta(trimAccum)
+                                val committed = trimAccum
                                 trimAccum = 0f
+                                isDragging = false
+                                currentOnDraggingChanged(false)
+                                if (committed != 0f) {
+                                    currentOnTrimEndDelta?.invoke(committed)
+                                }
                             },
-                            onDragCancel = { trimAccum = 0f }
+                            onDragCancel = {
+                                val committed = trimAccum
+                                trimAccum = 0f
+                                isDragging = false
+                                currentOnDraggingChanged(false)
+                                if (committed != 0f) {
+                                    currentOnTrimEndDelta?.invoke(committed)
+                                }
+                            }
                         )
                     }
             )

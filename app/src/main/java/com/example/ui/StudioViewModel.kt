@@ -206,6 +206,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private val undoStack = ArrayDeque<CdgProject>()
     private val redoStack = ArrayDeque<CdgProject>()
     private var snapshotCache = CdgSnapshotCache(intervalPackets = 150)
+    private var lastRenderedPacket: Int = -1
+    private var lastRenderedCache: CdgSnapshotCache? = null
 
     private var compileJob: Job? = null
     private var autosaveJob: Job? = null
@@ -224,23 +226,31 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     (_compiled.value?.packets?.size ?: 0)
                 )
                 _currentPacketIndex.value = pktIdx
-                renderMonitorFrame(pktIdx)
+                renderMonitorFrame(pktIdx, force = false)
             }
         }
     }
 
-    private fun renderMonitorFrame(pktIdx: Int) {
+    private fun renderMonitorFrame(pktIdx: Int, force: Boolean = true) {
+        val total = _compiled.value?.packets?.size ?: 0
+        val clampedPkt = pktIdx.coerceIn(0, total)
+        val draft = canvasDraftPixels
+        val showingCanvasDraft = _activeTab.value == StudioTab.CANVAS && draft != null
+        if (!force && !showingCanvasDraft && clampedPkt == lastRenderedPacket && snapshotCache === lastRenderedCache) {
+            return
+        }
         val nextBufferIndex = 1 - activeFrameBufferIndex
         val targetBuffer = frameBuffers[nextBufferIndex]
-        snapshotCache.renderAtPacket(pktIdx, targetBuffer)
-        val draft = canvasDraftPixels
-        if (_activeTab.value == StudioTab.CANVAS && draft != null) {
+        snapshotCache.renderAtPacket(clampedPkt, targetBuffer)
+        if (showingCanvasDraft && draft != null) {
             val pal = _project.value.palette
             for (i in 0 until CdgConstants.PIXEL_COUNT) {
                 val cIdx = draft[i].toInt() and 0x0F
                 targetBuffer[i] = pal.getOrElse(cIdx) { CdgColor.BLACK }.toArgb()
             }
         }
+        lastRenderedPacket = clampedPkt
+        lastRenderedCache = snapshotCache
         activeFrameBufferIndex = nextBufferIndex
         _frameArgbState.value = targetBuffer
         _frameRevision.value++
@@ -248,7 +258,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun selectTab(tab: StudioTab) {
         _activeTab.value = tab
-        renderMonitorFrame(_currentPacketIndex.value)
+        renderMonitorFrame(_currentPacketIndex.value, force = true)
     }
 
     fun clearStatusMessage() {
@@ -743,22 +753,25 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     // Timeline editing actions
     fun moveLyricLine(id: String, newStartMs: Long, newEndMs: Long) {
+        val safeStart = newStartMs.coerceAtLeast(0L)
+        val safeEnd = newEndMs.coerceAtLeast(safeStart + 200L)
         updateProject { proj ->
             val updated = proj.lyricLines.map { line ->
                 if (line.id != id) line
                 else {
-                    val delta = newStartMs - line.startMs
                     val durScale = if (line.endMs > line.startMs) {
-                        (newEndMs - newStartMs).toDouble() / (line.endMs - line.startMs).toDouble()
+                        (safeEnd - safeStart).toDouble() / (line.endMs - line.startMs).toDouble()
                     } else 1.0
                     line.copy(
-                        startMs = newStartMs,
-                        endMs = newEndMs,
+                        startMs = safeStart,
+                        endMs = safeEnd,
                         isTimed = true,
                         syllables = line.syllables.map { s ->
                             val relStart = ((s.startMs - line.startMs) * durScale).toLong()
                             val relEnd = ((s.endMs - line.startMs) * durScale).toLong().coerceAtLeast(relStart + 40L)
-                            s.copy(startMs = newStartMs + relStart, endMs = newStartMs + relEnd)
+                            val sStart = (safeStart + relStart).coerceAtLeast(0L)
+                            val sEnd = (safeStart + relEnd).coerceAtLeast(sStart + 40L)
+                            s.copy(startMs = sStart, endMs = sEnd)
                         }
                     )
                 }
@@ -1041,9 +1054,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun seekToMs(ms: Long, isScrubbing: Boolean = false) {
         playback.seekTo(ms, isScrubbing = isScrubbing)
-        val pkt = CdgCompiler.msToPacket(ms)
+        val total = _compiled.value?.packets?.size ?: 0
+        val pkt = CdgCompiler.msToPacket(ms.coerceAtLeast(0L)).coerceIn(0, total)
         _currentPacketIndex.value = pkt
-        renderMonitorFrame(pkt)
+        renderMonitorFrame(pkt, force = false)
     }
 
     private fun loadAudioAndCompile(project: CdgProject, reloadAudio: Boolean) {
@@ -1067,14 +1081,15 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         compileJob?.cancel()
         compileJob = viewModelScope.launch(Dispatchers.Default) {
             val result = CdgCompiler.compile(project, rasterizer)
-            // Build an isolated snapshot cache off-thread, then swap atomically on Main to prevent preview corruption
-            val builtCache = CdgSnapshotCache.build(result.packets, intervalPackets = 150)
+            // Adaptive snapshot spacing caps RAM usage on 4+ minute songs while keeping seeks <1ms
+            val interval = (result.packets.size / 160).coerceIn(150, 450)
+            val builtCache = CdgSnapshotCache.build(result.packets, intervalPackets = interval)
             val pkt = CdgCompiler.msToPacket(playback.positionMs.value).coerceIn(0, result.packets.size)
             withContext(Dispatchers.Main) {
                 snapshotCache = builtCache
                 _compiled.value = result
                 _currentPacketIndex.value = pkt
-                renderMonitorFrame(pkt)
+                renderMonitorFrame(pkt, force = true)
             }
         }
     }

@@ -695,7 +695,7 @@ private fun TransportDeck(
     scanSpeed: Float,
     isCustomScanSpeed: Boolean,
     customScanSpeedText: String,
-    onSeekMs: (Long) -> Unit,
+    onSeekMs: (Long, Boolean) -> Unit,
     onTogglePlay: () -> Unit,
     onStepPacket: (Int) -> Unit,
     onScanStep: (Int) -> Unit,
@@ -716,6 +716,8 @@ private fun TransportDeck(
     }
 
     var showScanSpeedPanel by remember { mutableStateOf(false) }
+    var isScrubbingDeck by remember { mutableStateOf(false) }
+    var deckScrubFraction by remember { mutableStateOf(0f) }
 
     Surface(color = StudioPanel, shape = MaterialTheme.shapes.medium, modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -724,9 +726,23 @@ private fun TransportDeck(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
+                val displayFrac = if (isScrubbingDeck) {
+                    deckScrubFraction
+                } else if (durationMs > 0) {
+                    (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+                } else 0f
                 Slider(
-                    value = if (durationMs > 0) positionMs.toFloat() / durationMs.toFloat() else 0f,
-                    onValueChange = { onSeekMs((it * durationMs).toLong()) },
+                    value = displayFrac,
+                    onValueChange = { frac ->
+                        isScrubbingDeck = true
+                        deckScrubFraction = frac.coerceIn(0f, 1f)
+                        onSeekMs((deckScrubFraction * durationMs).toLong().coerceIn(0L, durationMs), true)
+                    },
+                    onValueChangeFinished = {
+                        val finalMs = (deckScrubFraction * durationMs).toLong().coerceIn(0L, durationMs)
+                        isScrubbingDeck = false
+                        onSeekMs(finalMs, false)
+                    },
                     modifier = Modifier.weight(1f).height(28.dp).testTag("preview_scrubber")
                 )
                 TextButton(

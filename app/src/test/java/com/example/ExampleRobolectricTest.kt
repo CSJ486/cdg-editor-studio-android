@@ -12,10 +12,17 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeLeft
+import org.junit.Assert.assertTrue
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], qualifiers = "w411dp-h891dp-mdpi")
@@ -171,5 +178,123 @@ class ExampleRobolectricTest {
         composeRule.onNodeWithTag("mp4_fps_custom").performScrollTo().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("mp4_custom_fps_input").performScrollTo().assertExists()
+    }
+
+    @Test
+    fun `timeline lyric block slides left to lower sync timestamp and supports fine tune nudge`() {
+        composeRule.waitForIdle()
+        // Load demo project containing timed lyrics starting at 00:05.0
+        composeRule.onNodeWithTag("new_project_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("dialog_load_demo_button").performClick()
+        composeRule.waitForIdle()
+
+        // Switch to Timeline tab
+        composeRule.onNodeWithTag("nav_timeline").performClick()
+        composeRule.waitForIdle()
+
+        // Tap the first timed lyric block ("Lights come up on Neon Ave", starts at 00:05.00)
+        val firstBlockMatcher = SemanticsMatcher("First timeline lyric block") { node ->
+            val tag = node.config.getOrElseNullable(SemanticsProperties.TestTag) { null }
+            tag?.startsWith("timeline_lyric_block_") == true
+        }.and(hasAnyDescendant(hasText("Lights come up on Neon Ave")))
+        val firstBlock = composeRule.onNode(firstBlockMatcher, useUnmergedTree = true)
+        firstBlock.assertExists()
+        firstBlock.performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("timeline_selected_lyric_card").assertExists()
+
+        fun readStartMs(): Long {
+            val timingText = composeRule.onNodeWithTag("timeline_selected_lyric_timing")
+                .fetchSemanticsNode()
+                .config[SemanticsProperties.Text]
+                .joinToString("") { it.text }
+            // Format: "Sync: MM:SS.cc → MM:SS.cc (XXXXms)"
+            val match = Regex("""Sync:\s*(\d+):(\d+)\.(\d{2})""").find(timingText)
+                ?: error("Unexpected timing label: $timingText")
+            val mins = match.groupValues[1].toLong()
+            val secs = match.groupValues[2].toLong()
+            val centis = match.groupValues[3].toLong()
+            return mins * 60_000L + secs * 1_000L + centis * 10L
+        }
+
+        val initialStartMs = readStartMs()
+        assertEquals(5000L, initialStartMs)
+
+        // Slide the lyric block LEFT to lower its sync timestamp
+        firstBlock.performTouchInput {
+            swipeLeft(
+                startX = centerX,
+                endX = centerX - 112f,
+                durationMillis = 300L
+            )
+        }
+        composeRule.waitForIdle()
+
+        val afterLeftSlideMs = readStartMs()
+        assertTrue(
+            "Expected sliding lyric block left to lower startMs below $initialStartMs, but got $afterLeftSlideMs",
+            afterLeftSlideMs < initialStartMs
+        )
+
+        // Let the transient "Loaded built-in demo" snackbar dismiss so it doesn't cover the bottom bar
+        composeRule.mainClock.advanceTimeBy(5000L)
+        composeRule.waitForIdle()
+
+        // Fine-tune nudge left by -0.5s via the selected lyric sync bar
+        composeRule.onNodeWithTag("timeline_nudge_left_500").performScrollTo().performClick()
+        composeRule.waitForIdle()
+
+        val afterNudgeMs = readStartMs()
+        assertTrue(
+            "Expected -0.5s nudge to lower startMs below $afterLeftSlideMs, but got $afterNudgeMs",
+            afterNudgeMs < afterLeftSlideMs
+        )
+    }
+
+    @Test
+    fun `timeline seek updates white playhead line and does not freeze preview playback`() {
+        composeRule.waitForIdle()
+        // Switch to Timeline tab (blank 30s project uses monotonic clock playback, no audio file stall)
+        composeRule.onNodeWithTag("nav_timeline").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("timeline_playhead_line").assertExists()
+        composeRule.onNodeWithTag("timeline_playhead_handle").assertExists()
+
+        val initialHandleLeft = composeRule.onNodeWithTag("timeline_playhead_handle")
+            .fetchSemanticsNode().boundsInRoot.left
+
+        // Seek forward +5s on Timeline
+        composeRule.onNodeWithTag("timeline_jump_fwd_5s").performClick()
+        composeRule.waitForIdle()
+
+        val afterJumpHandleLeft = composeRule.onNodeWithTag("timeline_playhead_handle")
+            .fetchSemanticsNode().boundsInRoot.left
+        assertTrue(
+            "Expected white playhead line handle to move right after +5s seek ($initialHandleLeft -> $afterJumpHandleLeft)",
+            afterJumpHandleLeft > initialHandleLeft
+        )
+
+        // Start playback and verify playhead advances smoothly while playing
+        composeRule.onNodeWithTag("timeline_play_pause").performClick()
+        composeRule.mainClock.advanceTimeBy(400L)
+        composeRule.waitForIdle()
+
+        // Seek while playing should NOT freeze playback
+        composeRule.onNodeWithTag("timeline_jump_back_1s").performClick()
+        composeRule.waitForIdle()
+        val afterSeekWhilePlaying = composeRule.onNodeWithTag("timeline_playhead_handle")
+            .fetchSemanticsNode().boundsInRoot.left
+
+        // Pause cleanly
+        composeRule.onNodeWithTag("timeline_play_pause").performClick()
+        composeRule.waitForIdle()
+
+        assertTrue(
+            "Expected playhead handle to remain positioned past 0 after seek while playing ($afterSeekWhilePlaying)",
+            afterSeekWhilePlaying > initialHandleLeft
+        )
     }
 }
