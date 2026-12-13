@@ -75,7 +75,9 @@ enum class LyricDisplayMode(val label: String) {
 enum class LyricTextAlignment(val label: String) {
     LEFT("Left"),
     CENTER("Center"),
-    RIGHT("Right")
+    RIGHT("Right"),
+    ALTERNATING_LEFT_RIGHT("Alt L/R"),
+    FIRST_LEFT_SECOND_RIGHT("1st L / 2nd R")
 }
 
 enum class LyricWipeStyle(val label: String) {

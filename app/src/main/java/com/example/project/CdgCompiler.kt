@@ -441,7 +441,8 @@ object CdgCompiler {
                                 targetPixels = targetPagePixels,
                                 wipeAssigned = pageWipeAssigned,
                                 cfg = cfg,
-                                rasterizer = rasterizer
+                                rasterizer = rasterizer,
+                                lineIndex = lineIdx
                             )
                         )
                     }
@@ -528,7 +529,8 @@ object CdgCompiler {
                             targetPixels = tempFullBuf,
                             wipeAssigned = tempWipeAssigned,
                             cfg = cfg,
-                            rasterizer = rasterizer
+                            rasterizer = rasterizer,
+                            lineIndex = slot
                         )
                         val bandCopy = tempFullBuf.copyOfRange(bandStart, bandEnd)
                         PreparedSlotLine(
@@ -741,7 +743,8 @@ object CdgCompiler {
         targetPixels: ByteArray,
         wipeAssigned: BooleanArray,
         cfg: LyricDisplayConfig,
-        rasterizer: PixelTextRasterizer
+        rasterizer: PixelTextRasterizer,
+        lineIndex: Int = 0
     ): List<PlacedSyllable> {
         val lineWidth = rasterizer.measureTextWidth(line.text, cfg.fontOption, cfg.fontSizePx)
             .coerceAtMost(CdgConstants.SAFE_WIDTH - 12)
@@ -749,6 +752,14 @@ object CdgCompiler {
             LyricTextAlignment.LEFT -> CdgConstants.SAFE_LEFT + 8
             LyricTextAlignment.CENTER -> CdgConstants.SAFE_LEFT + ((CdgConstants.SAFE_WIDTH - lineWidth) / 2).coerceAtLeast(4)
             LyricTextAlignment.RIGHT -> (CdgConstants.SAFE_RIGHT - 8 - lineWidth).coerceAtLeast(CdgConstants.SAFE_LEFT + 4)
+            LyricTextAlignment.ALTERNATING_LEFT_RIGHT -> {
+                if (lineIndex % 2 == 0) CdgConstants.SAFE_LEFT + 8
+                else (CdgConstants.SAFE_RIGHT - 8 - lineWidth).coerceAtLeast(CdgConstants.SAFE_LEFT + 4)
+            }
+            LyricTextAlignment.FIRST_LEFT_SECOND_RIGHT -> {
+                if (lineIndex == 0) CdgConstants.SAFE_LEFT + 8
+                else (CdgConstants.SAFE_RIGHT - 8 - lineWidth).coerceAtLeast(CdgConstants.SAFE_LEFT + 4)
+            }
         }
 
         val (unsungColor, sungColor) = voiceColors(line.voice, cfg)
