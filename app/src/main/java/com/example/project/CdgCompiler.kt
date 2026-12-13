@@ -43,12 +43,15 @@ object CdgCompiler {
 
     private data class PlacedSyllable(
         val mask: BooleanArray,
+        val outlineMask: BooleanArray?,
         val startX: Int,
         val endX: Int,
         val minRow: Int,
         val maxRow: Int,
         val unsungColor: Int,
         val sungColor: Int,
+        val unsungOutlineColor: Int,
+        val sungOutlineColor: Int,
         val startMs: Long,
         val endMs: Long
     )
@@ -354,6 +357,7 @@ object CdgCompiler {
 
         var prevPageEndIdx = maxOf(initCursor, msToPacket(if (cfg.titleCardEnabled) cfg.titleCardDurationMs else 400L))
         val stepMask = BooleanArray(CdgConstants.PIXEL_COUNT)
+        val outlineStepMask = BooleanArray(CdgConstants.PIXEL_COUNT)
 
         val orderedEvents = buildList<TimelineDrawEvent> {
             project.clearEvents.forEach { add(TimelineDrawEvent.Clear(it)) }
@@ -465,6 +469,7 @@ object CdgCompiler {
                             ps = ps,
                             wipeStyle = cfg.wipeStyle,
                             stepMask = stepMask,
+                            outlineStepMask = outlineStepMask,
                             screenPixels = screenPixels,
                             placePackets = { tIdx, pkts, earliest, lbl, tMs ->
                                 placePackets(tIdx, pkts, earliest, lbl, tMs)
@@ -613,8 +618,11 @@ object CdgCompiler {
 
                             is SegmentOp.WipeStep -> {
                                 val ps = op.syllable
+                                val hasOutlineWipe = ps.outlineMask != null && ps.unsungOutlineColor != ps.sungOutlineColor
                                 stepMask.fill(false)
-                                var any = false
+                                if (hasOutlineWipe) outlineStepMask.fill(false)
+                                var anyFg = false
+                                var anyOutline = false
                                 for (row in ps.minRow..ps.maxRow) {
                                     val y0 = row * CdgConstants.TILE_HEIGHT
                                     val y1 = y0 + CdgConstants.TILE_HEIGHT
@@ -625,21 +633,45 @@ object CdgCompiler {
                                             if (ps.mask[idx]) {
                                                 stepMask[idx] = true
                                                 screenPixels[idx] = ps.sungColor.toByte()
-                                                any = true
+                                                anyFg = true
+                                            } else if (hasOutlineWipe && ps.outlineMask[idx]) {
+                                                outlineStepMask[idx] = true
+                                                screenPixels[idx] = ps.sungOutlineColor.toByte()
+                                                anyOutline = true
                                             }
                                         }
                                     }
                                 }
-                                if (any) {
-                                    val wipePkts = CdgEncoder.encodeWipeStep(
-                                        newlyWipedMask = stepMask,
-                                        unsungColor = ps.unsungColor,
-                                        sungColor = ps.sungColor,
-                                        minRow = ps.minRow,
-                                        maxRow = ps.maxRow,
-                                        minCol = (op.prevX / CdgConstants.TILE_WIDTH).coerceIn(1, CdgConstants.TILES_X - 2),
-                                        maxCol = ((op.currX - 1) / CdgConstants.TILE_WIDTH).coerceIn(1, CdgConstants.TILES_X - 2)
-                                    )
+                                if (anyFg || anyOutline) {
+                                    val minCol = (op.prevX / CdgConstants.TILE_WIDTH).coerceIn(1, CdgConstants.TILES_X - 2)
+                                    val maxCol = ((op.currX - 1) / CdgConstants.TILE_WIDTH).coerceIn(1, CdgConstants.TILES_X - 2)
+                                    val wipePkts = ArrayList<CdgPacket>()
+                                    if (anyFg) {
+                                        wipePkts.addAll(
+                                            CdgEncoder.encodeWipeStep(
+                                                newlyWipedMask = stepMask,
+                                                unsungColor = ps.unsungColor,
+                                                sungColor = ps.sungColor,
+                                                minRow = ps.minRow,
+                                                maxRow = ps.maxRow,
+                                                minCol = minCol,
+                                                maxCol = maxCol
+                                            )
+                                        )
+                                    }
+                                    if (anyOutline) {
+                                        wipePkts.addAll(
+                                            CdgEncoder.encodeWipeStep(
+                                                newlyWipedMask = outlineStepMask,
+                                                unsungColor = ps.unsungOutlineColor,
+                                                sungColor = ps.sungOutlineColor,
+                                                minRow = ps.minRow,
+                                                maxRow = ps.maxRow,
+                                                minCol = minCol,
+                                                maxCol = maxCol
+                                            )
+                                        )
+                                    }
                                     val tIdx = msToPacket(op.timeMs)
                                     placePackets(tIdx, wipePkts, tIdx, "Lyric Wipe", op.timeMs)
                                 }
@@ -809,13 +841,41 @@ object CdgCompiler {
             }
         }
 
-        // Pass 2: Crisp 1px or 2px black text outline (clipped strictly to this slot band)
+        // Precompute full foreground glyph mask for the line so outline pixels never collide with glyph pixels
+        val lineGlyphMask = BooleanArray(CdgConstants.PIXEL_COUNT)
+        for (item in rasterized) {
+            val mask = item.mask
+            val baseX = item.x
+            for (my in 0 until mask.height) {
+                val py = lineY + my
+                if (py !in clipTop until clipBottom) continue
+                for (mx in 0 until mask.width) {
+                    if (mask.pixels[my * mask.width + mx]) {
+                        val px = baseX + mx
+                        if (px in CdgConstants.SAFE_LEFT until CdgConstants.SAFE_RIGHT) {
+                            lineGlyphMask[py * CdgConstants.SCREEN_WIDTH + px] = true
+                        }
+                    }
+                }
+            }
+        }
+
+        // Pass 2: Crisp 1px or 2px text outline (clipped strictly to this slot band)
+        // Also records per-syllable outline wipe masks when sungOutlineColorIndex != outlineColorIndex!
+        val unsungOutlineColor = cfg.outlineColorIndex and 0x0F
+        val sungOutlineColor = cfg.sungOutlineColorIndex and 0x0F
+        val shouldWipeOutline = cfg.textOutlineEnabled && unsungOutlineColor != sungOutlineColor
+        val outlineWipeAssigned = if (shouldWipeOutline) BooleanArray(CdgConstants.PIXEL_COUNT) else null
+        val perSylOutlineMasks = if (shouldWipeOutline) Array(rasterized.size) { BooleanArray(CdgConstants.PIXEL_COUNT) } else null
+        val outlineRadius = if (cfg.textOutlineEnabled) cfg.textOutlineThicknessPx.coerceIn(1, 2) else 0
+
         if (cfg.textOutlineEnabled) {
-            val outlineColor = (cfg.outlineColorIndex and 0x0F).toByte()
-            val radius = cfg.textOutlineThicknessPx.coerceIn(1, 2)
-            for (item in rasterized) {
+            val outlineColorByte = unsungOutlineColor.toByte()
+            val radius = outlineRadius
+            rasterized.forEachIndexed { sylIdx, item ->
                 val mask = item.mask
                 val baseX = item.x
+                val sylOutline = perSylOutlineMasks?.get(sylIdx)
                 for (my in 0 until mask.height) {
                     val py = lineY + my
                     for (mx in 0 until mask.width) {
@@ -833,7 +893,14 @@ object CdgCompiler {
                                     if (npx in CdgConstants.SAFE_LEFT until CdgConstants.SAFE_RIGHT &&
                                         npy in clipTop until clipBottom
                                     ) {
-                                        targetPixels[npy * CdgConstants.SCREEN_WIDTH + npx] = outlineColor
+                                        val nIdx = npy * CdgConstants.SCREEN_WIDTH + npx
+                                        if (!lineGlyphMask[nIdx]) {
+                                            targetPixels[nIdx] = outlineColorByte
+                                            if (sylOutline != null && outlineWipeAssigned != null && !outlineWipeAssigned[nIdx]) {
+                                                outlineWipeAssigned[nIdx] = true
+                                                sylOutline[nIdx] = true
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -845,11 +912,12 @@ object CdgCompiler {
 
         // Pass 3: Unsung foreground glyph pixels (always clean on top of shadow & outline; owned by at most one syllable)
         val placedSyllables = mutableListOf<PlacedSyllable>()
-        for (item in rasterized) {
+        rasterized.forEachIndexed { sylIdx, item ->
             val mask = item.mask
             val baseX = item.x
             val syl = item.syl
             val sylMaskFull = BooleanArray(CdgConstants.PIXEL_COUNT)
+            val sylOutline = perSylOutlineMasks?.get(sylIdx)
             var minPy = clipBottom
             var maxPy = clipTop
 
@@ -873,17 +941,27 @@ object CdgCompiler {
                 }
             }
 
-            val sylEndX = (baseX + mask.width).coerceAtMost(CdgConstants.SAFE_RIGHT)
+            if (sylOutline != null && minPy <= maxPy) {
+                minPy = (minPy - outlineRadius).coerceAtLeast(clipTop)
+                maxPy = (maxPy + outlineRadius).coerceAtMost(clipBottom - 1)
+            }
+            val sylStartX = (baseX - if (sylOutline != null) outlineRadius else 0)
+                .coerceAtLeast(CdgConstants.SAFE_LEFT)
+            val sylEndX = (baseX + mask.width + if (sylOutline != null) outlineRadius else 0)
+                .coerceAtMost(CdgConstants.SAFE_RIGHT)
             if (minPy <= maxPy) {
                 placedSyllables.add(
                     PlacedSyllable(
                         mask = sylMaskFull,
-                        startX = baseX.coerceAtLeast(CdgConstants.SAFE_LEFT),
+                        outlineMask = sylOutline,
+                        startX = sylStartX,
                         endX = sylEndX,
                         minRow = (minPy / CdgConstants.TILE_HEIGHT).coerceIn(1, CdgConstants.TILES_Y - 2),
                         maxRow = (maxPy / CdgConstants.TILE_HEIGHT).coerceIn(1, CdgConstants.TILES_Y - 2),
                         unsungColor = unsungColor,
                         sungColor = sungColor,
+                        unsungOutlineColor = unsungOutlineColor,
+                        sungOutlineColor = sungOutlineColor,
                         startMs = syl.startMs,
                         endMs = syl.endMs
                     )
@@ -897,41 +975,74 @@ object CdgCompiler {
         ps: PlacedSyllable,
         wipeStyle: LyricWipeStyle,
         stepMask: BooleanArray,
+        outlineStepMask: BooleanArray,
         screenPixels: ByteArray,
         placePackets: (Int, List<CdgPacket>, Int, String, Long) -> Int
     ) {
-        if (wipeStyle == LyricWipeStyle.SYLLABLE_SNAP) {
-            if (ps.endX <= ps.startX) return
+        val hasOutlineWipe = ps.outlineMask != null && ps.unsungOutlineColor != ps.sungOutlineColor
+
+        fun emitSlice(x0: Int, x1: Int, tMs: Long, label: String) {
             stepMask.fill(false)
-            var any = false
+            if (hasOutlineWipe) outlineStepMask.fill(false)
+            var anyFg = false
+            var anyOutline = false
             for (row in ps.minRow..ps.maxRow) {
                 val y0 = row * CdgConstants.TILE_HEIGHT
                 val y1 = y0 + CdgConstants.TILE_HEIGHT
                 for (py in y0 until y1) {
                     val rowOff = py * CdgConstants.SCREEN_WIDTH
-                    for (px in ps.startX until ps.endX) {
+                    for (px in x0 until x1) {
                         val idx = rowOff + px
                         if (ps.mask[idx]) {
                             stepMask[idx] = true
                             screenPixels[idx] = ps.sungColor.toByte()
-                            any = true
+                            anyFg = true
+                        } else if (hasOutlineWipe && ps.outlineMask[idx]) {
+                            outlineStepMask[idx] = true
+                            screenPixels[idx] = ps.sungOutlineColor.toByte()
+                            anyOutline = true
                         }
                     }
                 }
             }
-            if (any) {
-                val wipePackets = CdgEncoder.encodeWipeStep(
-                    newlyWipedMask = stepMask,
-                    unsungColor = ps.unsungColor,
-                    sungColor = ps.sungColor,
-                    minRow = ps.minRow,
-                    maxRow = ps.maxRow,
-                    minCol = (ps.startX / CdgConstants.TILE_WIDTH).coerceIn(1, CdgConstants.TILES_X - 2),
-                    maxCol = ((ps.endX - 1) / CdgConstants.TILE_WIDTH).coerceIn(1, CdgConstants.TILES_X - 2)
-                )
-                val tIdx = msToPacket(ps.startMs)
-                placePackets(tIdx, wipePackets, tIdx, "Lyric Snap", ps.startMs)
+            if (anyFg || anyOutline) {
+                val minCol = (x0 / CdgConstants.TILE_WIDTH).coerceIn(1, CdgConstants.TILES_X - 2)
+                val maxCol = ((x1 - 1) / CdgConstants.TILE_WIDTH).coerceIn(1, CdgConstants.TILES_X - 2)
+                val wipePackets = ArrayList<CdgPacket>()
+                if (anyFg) {
+                    wipePackets.addAll(
+                        CdgEncoder.encodeWipeStep(
+                            newlyWipedMask = stepMask,
+                            unsungColor = ps.unsungColor,
+                            sungColor = ps.sungColor,
+                            minRow = ps.minRow,
+                            maxRow = ps.maxRow,
+                            minCol = minCol,
+                            maxCol = maxCol
+                        )
+                    )
+                }
+                if (anyOutline) {
+                    wipePackets.addAll(
+                        CdgEncoder.encodeWipeStep(
+                            newlyWipedMask = outlineStepMask,
+                            unsungColor = ps.unsungOutlineColor,
+                            sungColor = ps.sungOutlineColor,
+                            minRow = ps.minRow,
+                            maxRow = ps.maxRow,
+                            minCol = minCol,
+                            maxCol = maxCol
+                        )
+                    )
+                }
+                val tIdx = msToPacket(tMs)
+                placePackets(tIdx, wipePackets, tIdx, label, tMs)
             }
+        }
+
+        if (wipeStyle == LyricWipeStyle.SYLLABLE_SNAP) {
+            if (ps.endX <= ps.startX) return
+            emitSlice(ps.startX, ps.endX, ps.startMs, "Lyric Snap")
             return
         }
 
@@ -944,37 +1055,8 @@ object CdgCompiler {
                 ps.startX + ((widthPx * step) / numSteps)
             }
             if (currX > prevX) {
-                stepMask.fill(false)
-                var any = false
-                for (row in ps.minRow..ps.maxRow) {
-                    val y0 = row * CdgConstants.TILE_HEIGHT
-                    val y1 = y0 + CdgConstants.TILE_HEIGHT
-                    for (py in y0 until y1) {
-                        val rowOff = py * CdgConstants.SCREEN_WIDTH
-                        for (px in prevX until currX) {
-                            val idx = rowOff + px
-                            if (ps.mask[idx]) {
-                                stepMask[idx] = true
-                                screenPixels[idx] = ps.sungColor.toByte()
-                                any = true
-                            }
-                        }
-                    }
-                }
-                if (any) {
-                    val wipePackets = CdgEncoder.encodeWipeStep(
-                        newlyWipedMask = stepMask,
-                        unsungColor = ps.unsungColor,
-                        sungColor = ps.sungColor,
-                        minRow = ps.minRow,
-                        maxRow = ps.maxRow,
-                        minCol = (prevX / CdgConstants.TILE_WIDTH).coerceIn(1, CdgConstants.TILES_X - 2),
-                        maxCol = ((currX - 1) / CdgConstants.TILE_WIDTH).coerceIn(1, CdgConstants.TILES_X - 2)
-                    )
-                    val tMs = ps.startMs + ((durMs * (step - 1)) / numSteps)
-                    val tIdx = msToPacket(tMs)
-                    placePackets(tIdx, wipePackets, tIdx, "Lyric Wipe", tMs)
-                }
+                val tMs = ps.startMs + ((durMs * (step - 1)) / numSteps)
+                emitSlice(prevX, currX, tMs, "Lyric Wipe")
                 prevX = currX
             }
         }

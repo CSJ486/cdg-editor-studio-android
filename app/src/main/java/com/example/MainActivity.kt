@@ -580,6 +580,8 @@ private fun ActiveWorkspaceHost(
             onAutoTimeUntimed = viewModel::autoTimeUntimedLyrics,
             onAddClearBreak = viewModel::addClearLineAtPlayhead,
             onSelectScreenBackground = viewModel::applyScreenBackground,
+            onSetOutlineGrayscale = viewModel::setLyricOutlineGrayscale,
+            onApplyOutlinePreset = viewModel::applyLyricOutlinePreset,
             onUpdateConfig = viewModel::updateLyricConfig,
             onSeekMs = viewModel::seekToMs,
             modifier = Modifier.fillMaxSize()

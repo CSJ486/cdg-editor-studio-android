@@ -120,6 +120,7 @@ data class LyricDisplayConfig(
     val bgColorIndex: Int = 0,
     val borderColorIndex: Int = 0,
     val outlineColorIndex: Int = 5,
+    val sungOutlineColorIndex: Int = 5,
     val shadowColorIndex: Int = 5,
     val defaultUnsungColor: Int = 1,
     val defaultSungColor: Int = 2,

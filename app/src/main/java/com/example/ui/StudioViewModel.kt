@@ -242,7 +242,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val nextBufferIndex = 1 - activeFrameBufferIndex
         val targetBuffer = frameBuffers[nextBufferIndex]
         snapshotCache.renderAtPacket(clampedPkt, targetBuffer)
-        if (showingCanvasDraft && draft != null) {
+        if (showingCanvasDraft) {
             val pal = _project.value.palette
             for (i in 0 until CdgConstants.PIXEL_COUNT) {
                 val cIdx = draft[i].toInt() and 0x0F
@@ -859,6 +859,64 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun updateLyricConfig(cfg: LyricDisplayConfig) {
         updateProject { it.copy(lyricConfig = cfg) }
+    }
+
+    /**
+     * Adjusts the Unsung or Sung/Wipe outline color smoothly along Black (0) -> White (15)
+     * using dedicated palette slots (12 = custom unsung outline, 13 = custom sung outline)
+     * so background (0), text fills (1..2), and black shadow (5) are never disturbed.
+     */
+    fun setLyricOutlineGrayscale(isSungOutline: Boolean, level0To15: Int) {
+        val lvl = level0To15.coerceIn(0, 15)
+        val slot = if (isSungOutline) 13 else 12
+        val color = CdgColor(lvl, lvl, lvl)
+        updateProject { proj ->
+            val pal = proj.palette.toMutableList()
+            while (pal.size < 16) pal.add(CdgColor.BLACK)
+            pal[slot] = color
+            val nextCfg = if (isSungOutline) {
+                proj.lyricConfig.copy(textOutlineEnabled = true, sungOutlineColorIndex = slot)
+            } else {
+                proj.lyricConfig.copy(textOutlineEnabled = true, outlineColorIndex = slot)
+            }
+            proj.copy(palette = pal, lyricConfig = nextCfg)
+        }
+    }
+
+    /**
+     * Applies an outline wipe preset (e.g. Black -> White) cleanly using guaranteed Black/White colors.
+     */
+    fun applyLyricOutlinePreset(unsungOutline: CdgColor, sungOutline: CdgColor) {
+        updateProject { proj ->
+            val pal = proj.palette.toMutableList()
+            while (pal.size < 16) pal.add(CdgColor.BLACK)
+            val unsungIdx = if (unsungOutline == CdgColor.BLACK && pal[5] == CdgColor.BLACK) {
+                5
+            } else if (unsungOutline == CdgColor.WHITE && pal[1] == CdgColor.WHITE) {
+                1
+            } else {
+                pal[12] = unsungOutline
+                12
+            }
+            val sungIdx = if (sungOutline == unsungOutline) {
+                unsungIdx
+            } else if (sungOutline == CdgColor.WHITE && pal[1] == CdgColor.WHITE) {
+                1
+            } else if (sungOutline == CdgColor.BLACK && pal[5] == CdgColor.BLACK) {
+                5
+            } else {
+                pal[13] = sungOutline
+                13
+            }
+            proj.copy(
+                palette = pal,
+                lyricConfig = proj.lyricConfig.copy(
+                    textOutlineEnabled = true,
+                    outlineColorIndex = unsungIdx,
+                    sungOutlineColorIndex = sungIdx
+                )
+            )
+        }
     }
 
     fun addClearLineAtPlayhead() {

@@ -535,4 +535,76 @@ class CdgEngineTest {
             assertEquals("Outline/shadow palette slot #5 must be pure black", CdgColor.BLACK, fxDec.paletteColors[5])
         }
     }
+
+    @Test
+    fun `outline color wipes smoothly from black to white in rolling and page clear modes`() {
+        for (mode in listOf(LyricDisplayMode.ROLLING_SWAP, LyricDisplayMode.FULL_PAGE)) {
+            val palette = CdgColor.defaultStudioPalette().toMutableList().apply {
+                this[0] = ScreenBackgroundPreset.BLUE.color
+                this[5] = CdgColor.BLACK
+                this[13] = CdgColor.WHITE
+            }
+            val cfg = LyricDisplayConfig(
+                titleCardEnabled = false,
+                countdownDotsEnabled = false,
+                linesPerPage = 2,
+                displayMode = mode,
+                wipeStyle = LyricWipeStyle.SMOOTH_PIXEL,
+                defaultUnsungColor = 1,
+                defaultSungColor = 3,
+                textOutlineEnabled = true,
+                textOutlineThicknessPx = 1,
+                outlineColorIndex = 5,       // Black before wipe
+                sungOutlineColorIndex = 13,  // White after wipe
+                textShadowEnabled = false,
+                fontSizePx = 14
+            )
+            val line = LyricLine(
+                id = "ow1",
+                text = "PRESS PLAY WIPE",
+                startMs = 1500L,
+                endMs = 3000L,
+                isTimed = true
+            )
+            val compiled = CdgCompiler.compile(
+                CdgProject(
+                    title = "Outline Wipe",
+                    durationMs = 5000L,
+                    palette = palette,
+                    lyricLines = listOf(line),
+                    lyricConfig = cfg
+                ),
+                BitmapFont5x7Rasterizer
+            )
+
+            fun decodeAtMs(ms: Long): ByteArray {
+                val dec = CdgDecoder()
+                val limit = CdgCompiler.msToPacket(ms).coerceIn(0, compiled.packets.size)
+                for (i in 0 until limit) dec.processPacket(compiled.packets[i])
+                return dec.pixels
+            }
+
+            // Before wipe: outline is black (5), zero white sung-outline (13)
+            val before = decodeAtMs(1450L)
+            val beforeBlack = before.count { (it.toInt() and 0x0F) == 5 }
+            val beforeWhite = before.count { (it.toInt() and 0x0F) == 13 }
+            assertTrue("[$mode] Expected black outline pixels before wipe", beforeBlack > 40)
+            assertEquals("[$mode] Expected zero white outline pixels before wipe", 0, beforeWhite)
+
+            // Mid wipe: both black unsung outline and white sung outline coexist as the wipe slides across
+            val mid = decodeAtMs(2250L)
+            val midBlack = mid.count { (it.toInt() and 0x0F) == 5 }
+            val midWhite = mid.count { (it.toInt() and 0x0F) == 13 }
+            assertTrue("[$mode] Expected remaining black outline mid-wipe ($midBlack)", midBlack > 10)
+            assertTrue("[$mode] Expected swept white outline mid-wipe ($midWhite)", midWhite > 10)
+
+            // After wipe: outline has transitioned completely from black (5) to white (13)
+            val after = decodeAtMs(3150L)
+            val afterBlack = after.count { (it.toInt() and 0x0F) == 5 }
+            val afterWhite = after.count { (it.toInt() and 0x0F) == 13 }
+            assertEquals("[$mode] Expected all black outline pixels to finish wiping to white", 0, afterBlack)
+            assertEquals("[$mode] Expected exact outline pixel count preserved after wipe", beforeBlack, afterWhite)
+        }
+    }
 }
+

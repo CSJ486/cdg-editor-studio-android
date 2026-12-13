@@ -50,6 +50,8 @@ class ExampleRobolectricTest {
                 wipeStyle = com.example.project.LyricWipeStyle.SYLLABLE_SNAP,
                 textOutlineEnabled = true,
                 textOutlineThicknessPx = 2,
+                outlineColorIndex = 5,
+                sungOutlineColorIndex = 1,
                 textShadowEnabled = true,
                 textShadowOffsetX = 3,
                 textShadowOffsetY = 3
@@ -65,6 +67,8 @@ class ExampleRobolectricTest {
         assertEquals(com.example.project.LyricWipeStyle.SYLLABLE_SNAP, restored.lyricConfig.wipeStyle)
         assertEquals(true, restored.lyricConfig.textOutlineEnabled)
         assertEquals(2, restored.lyricConfig.textOutlineThicknessPx)
+        assertEquals(5, restored.lyricConfig.outlineColorIndex)
+        assertEquals(1, restored.lyricConfig.sungOutlineColorIndex)
         assertEquals(true, restored.lyricConfig.textShadowEnabled)
         assertEquals(3, restored.lyricConfig.textShadowOffsetX)
         assertEquals(3, restored.lyricConfig.textShadowOffsetY)
@@ -297,4 +301,26 @@ class ExampleRobolectricTest {
             afterSeekWhilePlaying > initialHandleLeft
         )
     }
+
+    @Test
+    fun `lyrics tab shows outline wipe preview and black to white color controls`() {
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("nav_lyrics").performClick()
+        composeRule.waitForIdle()
+
+        // Verify live outline preview card, interactive slide slider, presets, and Black->White outline sliders
+        composeRule.onNodeWithTag("lyric_outline_preview_card").performScrollTo().assertExists()
+        composeRule.onNodeWithTag("lyric_outline_preview_wipe_slider").performScrollTo().assertExists()
+        composeRule.onNodeWithTag("lyric_outline_preset_black_to_white").performScrollTo().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("lyric_outline_unsung_bw_slider").performScrollTo().assertExists()
+        composeRule.onNodeWithTag("lyric_outline_sung_bw_slider").performScrollTo().assertExists()
+        composeRule.onNodeWithText("Text Outline (1px) • #000000 → #FFFFFF").performScrollTo().assertExists()
+
+        composeRule.onNodeWithTag("lyric_outline_preset_white").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Text Outline (1px) • #FFFFFF → #FFFFFF").performScrollTo().assertExists()
+    }
 }
+

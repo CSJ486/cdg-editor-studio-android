@@ -167,6 +167,7 @@ object ProjectSerializer {
             put("bgColorIndex", cfg.bgColorIndex)
             put("borderColorIndex", cfg.borderColorIndex)
             put("outlineColorIndex", cfg.outlineColorIndex)
+            put("sungOutlineColorIndex", cfg.sungOutlineColorIndex)
             put("shadowColorIndex", cfg.shadowColorIndex)
             put("defaultUnsungColor", cfg.defaultUnsungColor)
             put("defaultSungColor", cfg.defaultSungColor)
@@ -334,6 +335,7 @@ object ProjectSerializer {
                 bgColorIndex = cfgObj.optInt("bgColorIndex", 0),
                 borderColorIndex = cfgObj.optInt("borderColorIndex", 0),
                 outlineColorIndex = cfgObj.optInt("outlineColorIndex", 5),
+                sungOutlineColorIndex = cfgObj.optInt("sungOutlineColorIndex", cfgObj.optInt("outlineColorIndex", 5)),
                 shadowColorIndex = cfgObj.optInt("shadowColorIndex", 5),
                 defaultUnsungColor = cfgObj.optInt("defaultUnsungColor", 1),
                 defaultSungColor = cfgObj.optInt("defaultSungColor", 2),

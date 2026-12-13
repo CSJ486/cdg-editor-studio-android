@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -11,8 +12,10 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -46,6 +49,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -53,10 +57,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.cdg.CdgColor
 import com.example.lyrics.LyricLine
 import com.example.lyrics.LyricSyllable
@@ -101,6 +111,8 @@ fun LyricStudioWorkspace(
     onAutoTimeUntimed: () -> Unit,
     onAddClearBreak: () -> Unit,
     onSelectScreenBackground: (ScreenBackgroundPreset) -> Unit,
+    onSetOutlineGrayscale: (isSungOutline: Boolean, level0To15: Int) -> Unit,
+    onApplyOutlinePreset: (unsungOutline: CdgColor, sungOutline: CdgColor) -> Unit,
     onUpdateConfig: (LyricDisplayConfig) -> Unit,
     onSeekMs: (Long) -> Unit,
     modifier: Modifier = Modifier
@@ -565,12 +577,23 @@ fun LyricStudioWorkspace(
                     }
                 }
 
+                val unsungOutlineCdg = project.palette.getOrElse(cfg.outlineColorIndex) { CdgColor.BLACK }
+                val sungOutlineCdg = project.palette.getOrElse(cfg.sungOutlineColorIndex) { unsungOutlineCdg }
+                val unsungFillCdg = project.palette.getOrElse(cfg.defaultUnsungColor) { CdgColor.WHITE }
+                val sungFillCdg = project.palette.getOrElse(cfg.defaultSungColor) { CdgColor(15, 13, 0) }
+                val shadowCdg = project.palette.getOrElse(cfg.shadowColorIndex) { CdgColor.BLACK }
+                var previewWipeFraction by remember { mutableFloatStateOf(0.62f) }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Black Text Outline (${cfg.textOutlineThicknessPx}px)", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        text = "Text Outline (${cfg.textOutlineThicknessPx}px) • ${unsungOutlineCdg.toHexRgb()} → ${sungOutlineCdg.toHexRgb()}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f)
+                    )
                     Switch(
                         checked = cfg.textOutlineEnabled,
                         onCheckedChange = { onUpdateConfig(cfg.copy(textOutlineEnabled = it)) },
@@ -578,6 +601,24 @@ fun LyricStudioWorkspace(
                     )
                 }
                 if (cfg.textOutlineEnabled) {
+                    // Live interactive outline & wipe roll preview (matches CD+G monitor rendering)
+                    val samplePreviewText = activeLine?.text?.takeIf { it.isNotBlank() } ?: "Press Play, Wipe, and Create!"
+                    LyricOutlineWipePreview(
+                        sampleText = samplePreviewText,
+                        wipeFraction = previewWipeFraction,
+                        bgColor = Color(currentBgColor.toArgb()),
+                        unsungFill = Color(unsungFillCdg.toArgb()),
+                        sungFill = Color(sungFillCdg.toArgb()),
+                        unsungOutline = Color(unsungOutlineCdg.toArgb()),
+                        sungOutline = Color(sungOutlineCdg.toArgb()),
+                        outlineThicknessPx = cfg.textOutlineThicknessPx,
+                        shadowEnabled = cfg.textShadowEnabled,
+                        shadowColor = Color(shadowCdg.toArgb()),
+                        shadowOffsetX = cfg.textShadowOffsetX,
+                        shadowOffsetY = cfg.textShadowOffsetY,
+                        onWipeFractionChange = { previewWipeFraction = it }
+                    )
+
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -590,7 +631,65 @@ fun LyricStudioWorkspace(
                                 modifier = Modifier.testTag("lyric_outline_${px}px")
                             )
                         }
+                        FilterChip(
+                            selected = unsungOutlineCdg == CdgColor.BLACK && sungOutlineCdg == CdgColor.BLACK,
+                            onClick = { onApplyOutlinePreset(CdgColor.BLACK, CdgColor.BLACK) },
+                            label = { Text("Black") },
+                            modifier = Modifier.testTag("lyric_outline_preset_black")
+                        )
+                        FilterChip(
+                            selected = unsungOutlineCdg == CdgColor.BLACK && sungOutlineCdg == CdgColor.WHITE,
+                            onClick = { onApplyOutlinePreset(CdgColor.BLACK, CdgColor.WHITE) },
+                            leadingIcon = {
+                                DualColorDot(Color.Black, Color.White)
+                            },
+                            label = { Text("Black → White") },
+                            modifier = Modifier.testTag("lyric_outline_preset_black_to_white")
+                        )
+                        FilterChip(
+                            selected = unsungOutlineCdg == CdgColor.WHITE && sungOutlineCdg == CdgColor.WHITE,
+                            onClick = { onApplyOutlinePreset(CdgColor.WHITE, CdgColor.WHITE) },
+                            label = { Text("White") },
+                            modifier = Modifier.testTag("lyric_outline_preset_white")
+                        )
+                        FilterChip(
+                            selected = unsungOutlineCdg == CdgColor.WHITE && sungOutlineCdg == CdgColor.BLACK,
+                            onClick = { onApplyOutlinePreset(CdgColor.WHITE, CdgColor.BLACK) },
+                            leadingIcon = {
+                                DualColorDot(Color.White, Color.Black)
+                            },
+                            label = { Text("White → Black") },
+                            modifier = Modifier.testTag("lyric_outline_preset_white_to_black")
+                        )
                     }
+
+                    // Unsung Outline Color (Black -> White slider + 16-color palette)
+                    OutlineColorPickerSection(
+                        title = "Unsung Outline Color (Before Wipe)",
+                        selectedIndex = cfg.outlineColorIndex,
+                        selectedColor = unsungOutlineCdg,
+                        palette = project.palette,
+                        sliderTag = "lyric_outline_unsung_bw_slider",
+                        swatchTagPrefix = "lyric_outline_unsung_swatch",
+                        onGrayscaleSlide = { level -> onSetOutlineGrayscale(false, level) },
+                        onSelectPaletteIndex = { idx ->
+                            onUpdateConfig(cfg.copy(textOutlineEnabled = true, outlineColorIndex = idx))
+                        }
+                    )
+
+                    // Sung / Wipe Outline Color (Black -> White slider + 16-color palette)
+                    OutlineColorPickerSection(
+                        title = "Wipe / Sung Outline Color (Slide/Roll)",
+                        selectedIndex = cfg.sungOutlineColorIndex,
+                        selectedColor = sungOutlineCdg,
+                        palette = project.palette,
+                        sliderTag = "lyric_outline_sung_bw_slider",
+                        swatchTagPrefix = "lyric_outline_sung_swatch",
+                        onGrayscaleSlide = { level -> onSetOutlineGrayscale(true, level) },
+                        onSelectPaletteIndex = { idx ->
+                            onUpdateConfig(cfg.copy(textOutlineEnabled = true, sungOutlineColorIndex = idx))
+                        }
+                    )
                 }
 
                 Row(
@@ -689,6 +788,290 @@ fun LyricStudioWorkspace(
                     value = cfg.fontSizePx.toFloat(),
                     onValueChange = { onUpdateConfig(cfg.copy(fontSizePx = it.roundToInt().coerceIn(12, 24))) },
                     valueRange = 12f..24f
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DualColorDot(leftColor: Color, rightColor: Color) {
+    Canvas(
+        modifier = Modifier
+            .size(14.dp)
+            .clip(CircleShape)
+            .border(1.dp, StudioBorder, CircleShape)
+    ) {
+        drawRect(color = leftColor, size = size.copy(width = size.width / 2f))
+        drawRect(
+            color = rightColor,
+            topLeft = androidx.compose.ui.geometry.Offset(size.width / 2f, 0f),
+            size = size.copy(width = size.width / 2f)
+        )
+    }
+}
+
+@Composable
+private fun LyricOutlineWipePreview(
+    sampleText: String,
+    wipeFraction: Float,
+    bgColor: Color,
+    unsungFill: Color,
+    sungFill: Color,
+    unsungOutline: Color,
+    sungOutline: Color,
+    outlineThicknessPx: Int,
+    shadowEnabled: Boolean,
+    shadowColor: Color,
+    shadowOffsetX: Int,
+    shadowOffsetY: Int,
+    onWipeFractionChange: (Float) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(StudioObsidian)
+            .border(1.dp, StudioBorder, RoundedCornerShape(8.dp))
+            .padding(8.dp)
+            .testTag("lyric_outline_preview_card"),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Live Outline Wipe Preview",
+                style = MaterialTheme.typography.labelSmall,
+                color = PhosphorCyan
+            )
+            Text(
+                text = "${(wipeFraction * 100).roundToInt()}% Wiped",
+                style = MaterialTheme.typography.labelSmall,
+                color = StudioTextSecondary
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(54.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(bgColor)
+                .border(1.dp, StudioBorder, RoundedCornerShape(6.dp))
+                .clipToBounds(),
+            contentAlignment = Alignment.Center
+        ) {
+            val clampedFrac = wipeFraction.coerceIn(0f, 1f)
+            // Unsung layer (full width)
+            OutlinedSampleText(
+                text = sampleText,
+                fillColor = unsungFill,
+                outlineColor = unsungOutline,
+                outlineThickness = outlineThicknessPx,
+                shadowEnabled = shadowEnabled,
+                shadowColor = shadowColor,
+                shadowOffsetX = shadowOffsetX,
+                shadowOffsetY = shadowOffsetY
+            )
+            // Sung / Wiped layer (clipped horizontally at wipeFraction to show live Black->White outline slide/roll)
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .drawWithContent {
+                        clipRect(left = 0f, top = 0f, right = size.width * clampedFrac, bottom = size.height) {
+                            this@drawWithContent.drawContent()
+                        }
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                OutlinedSampleText(
+                    text = sampleText,
+                    fillColor = sungFill,
+                    outlineColor = sungOutline,
+                    outlineThickness = outlineThicknessPx,
+                    shadowEnabled = shadowEnabled,
+                    shadowColor = shadowColor,
+                    shadowOffsetX = shadowOffsetX,
+                    shadowOffsetY = shadowOffsetY
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text("Slide Preview", style = MaterialTheme.typography.labelSmall, color = StudioTextSecondary)
+            Slider(
+                value = wipeFraction,
+                onValueChange = onWipeFractionChange,
+                valueRange = 0f..1f,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(24.dp)
+                    .testTag("lyric_outline_preview_wipe_slider")
+            )
+        }
+    }
+}
+
+@Composable
+private fun OutlinedSampleText(
+    text: String,
+    fillColor: Color,
+    outlineColor: Color,
+    outlineThickness: Int,
+    shadowEnabled: Boolean,
+    shadowColor: Color,
+    shadowOffsetX: Int,
+    shadowOffsetY: Int
+) {
+    val t = outlineThickness.coerceIn(1, 2).dp
+    val style = MaterialTheme.typography.titleMedium.copy(
+        fontSize = 16.sp,
+        fontWeight = FontWeight.Bold
+    )
+    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 8.dp)) {
+        if (shadowEnabled) {
+            Text(
+                text = text,
+                style = style,
+                color = shadowColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.offset(x = shadowOffsetX.dp, y = shadowOffsetY.dp)
+            )
+        }
+        val offsets = listOf(
+            -t to 0.dp, t to 0.dp, 0.dp to -t, 0.dp to t,
+            -t to -t, t to -t, -t to t, t to t
+        )
+        offsets.forEach { (ox, oy) ->
+            Text(
+                text = text,
+                style = style,
+                color = outlineColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.offset(x = ox, y = oy)
+            )
+        }
+        Text(
+            text = text,
+            style = style,
+            color = fillColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun OutlineColorPickerSection(
+    title: String,
+    selectedIndex: Int,
+    selectedColor: CdgColor,
+    palette: List<CdgColor>,
+    sliderTag: String,
+    swatchTagPrefix: String,
+    onGrayscaleSlide: (Int) -> Unit,
+    onSelectPaletteIndex: (Int) -> Unit
+) {
+    val lumaLevel = ((selectedColor.r4 + selectedColor.g4 + selectedColor.b4) / 3f).coerceIn(0f, 15f)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(StudioObsidian)
+            .border(1.dp, StudioBorder, RoundedCornerShape(8.dp))
+            .padding(8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(title, style = MaterialTheme.typography.labelMedium, color = Color.White)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(14.dp)
+                        .clip(CircleShape)
+                        .background(Color(selectedColor.toArgb()))
+                        .border(1.dp, Color.White.copy(alpha = 0.7f), CircleShape)
+                )
+                Text(
+                    text = selectedColor.toHexRgb(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = PhosphorCyan
+                )
+            }
+        }
+
+        // Black -> White smooth shade slider
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text("Black", style = MaterialTheme.typography.labelSmall, color = StudioTextSecondary)
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(28.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(Brush.horizontalGradient(listOf(Color.Black, Color.Gray, Color.White)))
+                        .border(0.5.dp, StudioBorder, RoundedCornerShape(3.dp))
+                )
+                Slider(
+                    value = lumaLevel,
+                    onValueChange = { onGrayscaleSlide(it.roundToInt().coerceIn(0, 15)) },
+                    valueRange = 0f..15f,
+                    steps = 14,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag(sliderTag)
+                )
+            }
+            Text("White", style = MaterialTheme.typography.labelSmall, color = Color.White)
+        }
+
+        // Full 16-color CD+G palette swatches
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            palette.take(16).forEachIndexed { idx, cdgColor ->
+                val isSelected = idx == selectedIndex
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(Color(cdgColor.toArgb()))
+                        .border(
+                            width = if (isSelected) 2.5.dp else 1.dp,
+                            color = if (isSelected) PhosphorCyan else StudioBorder,
+                            shape = CircleShape
+                        )
+                        .clickable { onSelectPaletteIndex(idx) }
+                        .testTag("${swatchTagPrefix}_$idx")
                 )
             }
         }
