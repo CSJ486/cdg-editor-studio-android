@@ -14,6 +14,10 @@ enum class StudioFontOption(val displayName: String) {
     SPACE_GROTESK("Space Grotesk"),
     PLUS_JAKARTA("Plus Jakarta Sans"),
     JETBRAINS_MONO("JetBrains Mono"),
+    PACIFICO("Pacifico"),
+    BEBAS_NEUE("Bebas Neue"),
+    PRESS_START_2P("Press Start 2P"),
+    SOURCE_SANS_OTF("Source Sans OTF"),
     SANS_BOLD("System Sans Bold"),
     SERIF("System Serif"),
     MONOSPACE("System Mono"),
@@ -48,6 +52,14 @@ class AndroidTextRasterizer(private val context: Context) : PixelTextRasterizer 
                     ResourcesCompat.getFont(context, R.font.plus_jakarta_sans) ?: Typeface.DEFAULT
                 StudioFontOption.JETBRAINS_MONO ->
                     ResourcesCompat.getFont(context, R.font.jetbrains_mono) ?: Typeface.MONOSPACE
+                StudioFontOption.PACIFICO ->
+                    ResourcesCompat.getFont(context, R.font.pacifico) ?: Typeface.DEFAULT
+                StudioFontOption.BEBAS_NEUE ->
+                    ResourcesCompat.getFont(context, R.font.bebas_neue) ?: Typeface.DEFAULT_BOLD
+                StudioFontOption.PRESS_START_2P ->
+                    ResourcesCompat.getFont(context, R.font.press_start_2p) ?: Typeface.MONOSPACE
+                StudioFontOption.SOURCE_SANS_OTF ->
+                    ResourcesCompat.getFont(context, R.font.source_sans_otf) ?: Typeface.DEFAULT
                 StudioFontOption.SANS_BOLD -> Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
                 StudioFontOption.SERIF -> Typeface.create(Typeface.SERIF, Typeface.BOLD)
                 StudioFontOption.MONOSPACE -> Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)

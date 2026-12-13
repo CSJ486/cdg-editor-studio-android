@@ -677,6 +677,19 @@ fun LyricStudioWorkspace(
                             }
                         }
                     }
+
+                    OutlinedButton(
+                        onClick = onImportLyricsFile, // Note: we can add custom callback or reuse file picker
+                        modifier = Modifier.testTag("add_custom_font_button")
+                    ) {
+                        Text("Add Custom Font")
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Text("Size: ${cfg.fontSizePx}px", style = MaterialTheme.typography.labelMedium)
                 }
                 Slider(
