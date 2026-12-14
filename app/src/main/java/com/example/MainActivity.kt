@@ -175,6 +175,7 @@ fun StudioAppRoot(viewModel: StudioViewModel) {
     val showRecovery by viewModel.showCrashRecoveryBanner.collectAsStateWithLifecycle()
     val canUndo by viewModel.canUndo.collectAsStateWithLifecycle()
     val canRedo by viewModel.canRedo.collectAsStateWithLifecycle()
+    val hasUnsavedEdits by viewModel.hasUnsavedEdits.collectAsStateWithLifecycle()
 
     val canvasTool by viewModel.canvasTool.collectAsStateWithLifecycle()
     val canvasColor by viewModel.canvasColorIndex.collectAsStateWithLifecycle()
@@ -226,8 +227,23 @@ fun StudioAppRoot(viewModel: StudioViewModel) {
         }
     }
 
+    var showNewProjectDialog by remember { mutableStateOf(false) }
+    var showUnsavedImportDialog by remember { mutableStateOf(false) }
+    var pendingImportAfterSave by remember { mutableStateOf(false) }
+
     val openProjectDoc = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let { viewModel.openUri(it) }
+    }
+    val saveProjectDraftDoc = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri != null) {
+            viewModel.exportProjectFile(uri)
+            if (pendingImportAfterSave) {
+                pendingImportAfterSave = false
+                openProjectDoc.launch(arrayOf("*/*"))
+            }
+        } else {
+            pendingImportAfterSave = false
+        }
     }
     val openAudioDoc = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let { viewModel.attachAudioUri(it) }
@@ -236,7 +252,18 @@ fun StudioAppRoot(viewModel: StudioViewModel) {
         uri?.let { viewModel.openLyricsUri(it) }
     }
 
-    var showNewProjectDialog by remember { mutableStateOf(false) }
+    val safeDraftName = project.title.replace(Regex("""[^a-zA-Z0-9._ -]"""), "_").ifBlank { "karaoke" }
+    val launchImportCdg: () -> Unit = {
+        if (hasUnsavedEdits) {
+            showUnsavedImportDialog = true
+        } else {
+            openProjectDoc.launch(arrayOf("*/*"))
+        }
+    }
+    val launchSaveProjectDraft: () -> Unit = {
+        pendingImportAfterSave = false
+        saveProjectDraftDoc.launch("$safeDraftName.cdgproj")
+    }
 
     lyricsImportSession?.let { session ->
         LyricsImportPreviewDialog(
@@ -312,12 +339,27 @@ fun StudioAppRoot(viewModel: StudioViewModel) {
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = project.title,
-                                style = MaterialTheme.typography.titleMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = project.title,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                if (hasUnsavedEdits) {
+                                    Text(
+                                        text = "• Unsaved",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = VuAmber,
+                                        maxLines = 1,
+                                        modifier = Modifier.testTag("unsaved_edits_badge")
+                                    )
+                                }
+                            }
                             Text(
                                 text = "${formatMsShort(positionMs)} / ${formatMsShort(durationMs)} • Pkt $packetIndex/${compiled?.packets?.size ?: 0}",
                                 style = MaterialTheme.typography.labelSmall,
@@ -331,8 +373,8 @@ fun StudioAppRoot(viewModel: StudioViewModel) {
                             IconButton(onClick = { viewModel.redo() }, enabled = canRedo, modifier = Modifier.testTag("redo_button")) {
                                 Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo")
                             }
-                            IconButton(onClick = { openProjectDoc.launch(arrayOf("*/*")) }, modifier = Modifier.testTag("open_file_button")) {
-                                Icon(Icons.Default.FolderOpen, contentDescription = "Open CDG/ZIP/Lyrics")
+                            IconButton(onClick = launchImportCdg, modifier = Modifier.testTag("open_file_button")) {
+                                Icon(Icons.Default.FolderOpen, contentDescription = "Import CDG/ZIP/Project")
                             }
                             IconButton(onClick = { openAudioDoc.launch(arrayOf("audio/*")) }, modifier = Modifier.testTag("open_audio_button")) {
                                 Icon(Icons.Default.AudioFile, contentDescription = "Load Audio")
@@ -396,7 +438,10 @@ fun StudioAppRoot(viewModel: StudioViewModel) {
                                     activeTab = activeTab,
                                     viewModel = viewModel,
                                     context = context,
-                                    onLaunchLyricsPicker = { openLyricsDoc.launch(arrayOf("*/*")) }
+                                    hasUnsavedEdits = hasUnsavedEdits,
+                                    onLaunchLyricsPicker = { openLyricsDoc.launch(arrayOf("*/*")) },
+                                    onImportCdg = launchImportCdg,
+                                    onSaveProjectDraft = launchSaveProjectDraft
                                 )
                             }
                         }
@@ -442,7 +487,10 @@ fun StudioAppRoot(viewModel: StudioViewModel) {
                                     activeTab = activeTab,
                                     viewModel = viewModel,
                                     context = context,
-                                    onLaunchLyricsPicker = { openLyricsDoc.launch(arrayOf("*/*")) }
+                                    hasUnsavedEdits = hasUnsavedEdits,
+                                    onLaunchLyricsPicker = { openLyricsDoc.launch(arrayOf("*/*")) },
+                                    onImportCdg = launchImportCdg,
+                                    onSaveProjectDraft = launchSaveProjectDraft
                                 )
                             }
                         }
@@ -457,11 +505,31 @@ fun StudioAppRoot(viewModel: StudioViewModel) {
                     showNewProjectDialog = false
                     viewModel.createNewProject(title, artist, durMs)
                 },
+                onImportCdg = {
+                    showNewProjectDialog = false
+                    launchImportCdg()
+                },
                 onLoadDemo = {
                     showNewProjectDialog = false
                     viewModel.loadDemoProject()
                 },
                 onDismiss = { showNewProjectDialog = false }
+            )
+        }
+
+        if (showUnsavedImportDialog) {
+            UnsavedEditsImportDialog(
+                projectTitle = project.title,
+                onSaveDraftAndImport = {
+                    showUnsavedImportDialog = false
+                    pendingImportAfterSave = true
+                    saveProjectDraftDoc.launch("$safeDraftName.cdgproj")
+                },
+                onImportAnyway = {
+                    showUnsavedImportDialog = false
+                    openProjectDoc.launch(arrayOf("*/*"))
+                },
+                onDismiss = { showUnsavedImportDialog = false }
             )
         }
     }
@@ -472,7 +540,10 @@ private fun ActiveWorkspaceHost(
     activeTab: StudioTab,
     viewModel: StudioViewModel,
     context: Context,
-    onLaunchLyricsPicker: () -> Unit
+    hasUnsavedEdits: Boolean,
+    onLaunchLyricsPicker: () -> Unit,
+    onImportCdg: () -> Unit,
+    onSaveProjectDraft: () -> Unit
 ) {
     val project by viewModel.project.collectAsStateWithLifecycle()
     val compiled by viewModel.compiled.collectAsStateWithLifecycle()
@@ -512,6 +583,8 @@ private fun ActiveWorkspaceHost(
             onAddClearAtPlayhead = viewModel::addClearAtPlayhead,
             onDeleteClear = viewModel::deleteClearEvent,
             onToggleOverwriteOriginal = viewModel::toggleAllowOverwriteOriginal,
+            onImportCdg = onImportCdg,
+            onResetImportedEdits = viewModel::resetImportedEdits,
             onOpenPacketInspectorAt = { pkt ->
                 viewModel.seekToPacket(pkt)
                 viewModel.selectTab(StudioTab.TOOLS)
@@ -663,6 +736,7 @@ private fun ActiveWorkspaceHost(
             ExportWorkspace(
                 project = project,
                 packetCount = compiled?.packets?.size ?: 0,
+                hasUnsavedEdits = hasUnsavedEdits,
                 exportState = exportState,
                 mp4Resolution = mp4Resolution,
                 mp4AspectRatio = mp4AspectRatio,
@@ -672,6 +746,8 @@ private fun ActiveWorkspaceHost(
                 onSelectMp4AspectRatio = viewModel::setMp4AspectRatio,
                 onSelectMp4FrameRatePreset = viewModel::setMp4FrameRatePreset,
                 onChangeMp4CustomFpsText = viewModel::setMp4CustomFpsText,
+                onImportCdg = onImportCdg,
+                onSaveProjectDraft = onSaveProjectDraft,
                 onExportCdg = { saveCdg.launch("$safeTitle.cdg") },
                 onExportZip = { saveZip.launch("$safeTitle.zip") },
                 onExportPng = { savePng.launch("$safeTitle.png") },
@@ -847,6 +923,7 @@ private fun TransportDeck(
 @Composable
 private fun NewBlankProjectDialog(
     onCreateBlank: (title: String, artist: String, durationMs: Long) -> Unit,
+    onImportCdg: () -> Unit,
     onLoadDemo: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -931,6 +1008,14 @@ private fun NewBlankProjectDialog(
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    FilledTonalButton(
+                        onClick = onImportCdg,
+                        modifier = Modifier.testTag("dialog_import_cdg_button")
+                    ) {
+                        Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Import CDG")
+                    }
                     OutlinedButton(
                         onClick = onLoadDemo,
                         modifier = Modifier.testTag("dialog_load_demo_button")
@@ -951,3 +1036,84 @@ private fun NewBlankProjectDialog(
         }
     }
 }
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun UnsavedEditsImportDialog(
+    projectTitle: String,
+    onSaveDraftAndImport: () -> Unit,
+    onImportAnyway: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    BackHandler(onBack = onDismiss)
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.56f))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onDismiss
+            )
+            .padding(24.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            shape = AlertDialogDefaults.shape,
+            color = AlertDialogDefaults.containerColor,
+            tonalElevation = AlertDialogDefaults.TonalElevation,
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(min = 280.dp, max = 560.dp)
+                .testTag("unsaved_edits_import_dialog")
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {}
+                )
+        ) {
+            Column(
+                modifier = Modifier.padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = "Editing Not Finished Yet",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = AlertDialogDefaults.titleContentColor
+                )
+                Text(
+                    text = "\"$projectTitle\" has unsaved edits. Save an editable draft (.cdgproj) first so you can resume editing later, or continue to Import CDG now?",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = AlertDialogDefaults.textContentColor
+                )
+                Spacer(Modifier.height(4.dp))
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    TextButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.testTag("unsaved_dialog_cancel")
+                    ) {
+                        Text("Cancel")
+                    }
+                    OutlinedButton(
+                        onClick = onImportAnyway,
+                        modifier = Modifier.testTag("unsaved_dialog_import_anyway")
+                    ) {
+                        Text("Import CDG")
+                    }
+                    Button(
+                        onClick = onSaveDraftAndImport,
+                        modifier = Modifier.testTag("unsaved_dialog_save_draft")
+                    ) {
+                        Text("Save Draft & Import")
+                    }
+                }
+            }
+        }
+    }
+}
+

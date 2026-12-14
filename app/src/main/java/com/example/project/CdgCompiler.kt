@@ -155,13 +155,26 @@ object CdgCompiler {
             }
         }
 
-        // Compile overlay events into an isolated virtual stream, then merge into empty slots
+        val hasHighLevelEdits = project.paletteEvents.isNotEmpty() ||
+            project.clearEvents.isNotEmpty() ||
+            project.graphicLayers.isNotEmpty() ||
+            project.lyricLines.isNotEmpty()
+
+        if (!hasHighLevelEdits) {
+            return CompiledCdgResult(
+                packets = slots,
+                budgetReport = analyzeBudget(slots, emptyList(), 0)
+            )
+        }
+
+        // Compile ONLY user overlay edits into an isolated virtual stream without clobbering t=0
         val overlayProject = project.copy(
             sourceMode = SourceMode.NEW_PROJECT,
             originalPackets = emptyList(),
-            rawOverrides = emptyList()
+            rawOverrides = emptyList(),
+            lyricConfig = project.lyricConfig.copy(titleCardEnabled = false)
         )
-        val overlay = compileNewProject(overlayProject, rasterizer)
+        val overlay = compileNewProject(overlayProject, rasterizer, isOverlay = true)
         val lateWarnings = mutableListOf<LateGraphicWarning>()
         var unplaced = 0
 
@@ -207,7 +220,8 @@ object CdgCompiler {
 
     private fun compileNewProject(
         project: CdgProject,
-        rasterizer: PixelTextRasterizer
+        rasterizer: PixelTextRasterizer,
+        isOverlay: Boolean = false
     ): CompiledCdgResult {
         val cfg = project.lyricConfig
         val maxLyricMs = project.lyricLines.filter { it.isTimed }.maxOfOrNull { it.endMs } ?: 0L
@@ -264,19 +278,23 @@ object CdgCompiler {
             return lastPlaced + 1
         }
 
-        // 1) Initial palette & screen clear at t = 0
-        var initCursor = placePackets(
-            targetIdx = 0,
-            packets = CdgEncoder.encodePalette(currentPalette) +
-                CdgEncoder.encodeScreenClear(cfg.bgColorIndex, cfg.borderColorIndex, repeatCount = 2),
-            earliestIdx = 0,
-            label = "Initial Clear"
-        )
+        // 1) Initial palette & screen clear at t = 0 (skipped when overlaying on an imported CD+G)
+        var initCursor = if (isOverlay) {
+            0
+        } else {
+            placePackets(
+                targetIdx = 0,
+                packets = CdgEncoder.encodePalette(currentPalette) +
+                    CdgEncoder.encodeScreenClear(cfg.bgColorIndex, cfg.borderColorIndex, repeatCount = 2),
+                earliestIdx = 0,
+                label = "Initial Clear"
+            )
+        }
 
-        // 2) Title Card (if enabled and fits before first lyric or graphic)
+        // 2) Title Card (if enabled and fits before first lyric or graphic; skipped on imported CD+G overlays)
         val firstLyricMs = project.lyricLines.filter { it.isTimed && !it.isClearLine }.minOfOrNull { it.startMs }
             ?: Long.MAX_VALUE
-        if (cfg.titleCardEnabled && (project.title.isNotBlank() || project.artist.isNotBlank())) {
+        if (!isOverlay && cfg.titleCardEnabled && (project.title.isNotBlank() || project.artist.isNotBlank())) {
             val titleEndMs = minOf(cfg.titleCardDurationMs, (firstLyricMs - 500L).coerceAtLeast(1200L))
             if (titleEndMs > 900L) {
                 val titleFrame = renderTitleCard(project, cfg, rasterizer)
@@ -355,7 +373,11 @@ object CdgCompiler {
             buildRollingSegments(timedLyrics, cfg, rasterizer, interruptTimesMs)
         } else emptyList()
 
-        var prevPageEndIdx = maxOf(initCursor, msToPacket(if (cfg.titleCardEnabled) cfg.titleCardDurationMs else 400L))
+        var prevPageEndIdx = if (isOverlay) {
+            0
+        } else {
+            maxOf(initCursor, msToPacket(if (cfg.titleCardEnabled) cfg.titleCardDurationMs else 400L))
+        }
         val stepMask = BooleanArray(CdgConstants.PIXEL_COUNT)
         val outlineStepMask = BooleanArray(CdgConstants.PIXEL_COUNT)
 

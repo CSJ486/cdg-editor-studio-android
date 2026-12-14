@@ -322,5 +322,45 @@ class ExampleRobolectricTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Text Outline (1px) • #FFFFFF → #FFFFFF").performScrollTo().assertExists()
     }
+
+    @Test
+    fun `import cdg buttons exist across workspaces and prompt when edits are unfinished`() {
+        composeRule.waitForIdle()
+
+        // 1) Timeline exposes Import CDG directly
+        composeRule.onNodeWithTag("timeline_import_cdg_button").performScrollTo().assertExists()
+
+        // 2) New Project (+) dialog also exposes Import CDG
+        composeRule.onNodeWithTag("new_project_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("dialog_import_cdg_button").assertExists()
+        composeRule.onNodeWithText("Cancel").performClick()
+        composeRule.waitForIdle()
+
+        // 3) Export tab exposes Import CDG & Save Draft (.cdgproj)
+        composeRule.onNodeWithTag("nav_export").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("export_import_project_card").assertExists()
+        composeRule.onNodeWithTag("export_import_cdg_button").assertExists()
+        composeRule.onNodeWithTag("export_save_project_button").assertExists()
+
+        // 4) Making an edit marks project as Unsaved and prompts before importing a new CDG
+        composeRule.onNodeWithTag("nav_timeline").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("unsaved_edits_badge").assertDoesNotExist()
+        composeRule.onNodeWithTag("add_clear_event_button").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("unsaved_edits_badge").assertExists()
+
+        composeRule.onNodeWithTag("timeline_import_cdg_button").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("unsaved_edits_import_dialog").assertExists()
+        composeRule.onNodeWithTag("unsaved_dialog_save_draft").assertExists()
+        composeRule.onNodeWithTag("unsaved_dialog_import_anyway").assertExists()
+        composeRule.onNodeWithTag("unsaved_dialog_cancel").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("unsaved_edits_import_dialog").assertDoesNotExist()
+    }
 }
+
 

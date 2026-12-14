@@ -15,6 +15,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Album
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Lyrics
@@ -36,6 +37,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.project.CdgProject
+import com.example.project.SourceMode
 import com.example.tools.Mp4AspectRatio
 import com.example.tools.Mp4FrameRatePreset
 import com.example.tools.Mp4ResolutionPreset
@@ -58,6 +60,7 @@ data class ExportTaskState(
 fun ExportWorkspace(
     project: CdgProject,
     packetCount: Int,
+    hasUnsavedEdits: Boolean = false,
     exportState: ExportTaskState,
     mp4Resolution: Mp4ResolutionPreset,
     mp4AspectRatio: Mp4AspectRatio,
@@ -67,6 +70,8 @@ fun ExportWorkspace(
     onSelectMp4AspectRatio: (Mp4AspectRatio) -> Unit,
     onSelectMp4FrameRatePreset: (Mp4FrameRatePreset) -> Unit,
     onChangeMp4CustomFpsText: (String) -> Unit,
+    onImportCdg: () -> Unit = {},
+    onSaveProjectDraft: () -> Unit = {},
     onExportCdg: () -> Unit,
     onExportZip: () -> Unit,
     onExportPng: () -> Unit,
@@ -92,6 +97,49 @@ fun ExportWorkspace(
                     )
                     OutlinedButton(onClick = onCancelExport, modifier = Modifier.fillMaxWidth().testTag("cancel_export_button")) {
                         Text("Cancel Export")
+                    }
+                }
+            }
+        }
+
+        // Import CDG & Editable Project Drafts (Continue Editing)
+        Surface(
+            color = StudioPanel,
+            shape = MaterialTheme.shapes.medium,
+            modifier = Modifier.testTag("export_import_project_card")
+        ) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Import CDG & Continue Editing", style = MaterialTheme.typography.titleSmall, color = SignalEmerald)
+                Text(
+                    when {
+                        hasUnsavedEdits ->
+                            "Editing not done yet? Save an editable draft (.cdgproj) to resume later, or import a .CDG / .ZIP / .cdgproj to edit."
+                        project.sourceMode == SourceMode.IMPORTED_CDG ->
+                            "Editing imported .CDG (${project.originalPackets.size} packets). Import another file or save your editable draft."
+                        else ->
+                            "Import an existing .CDG, MP3+G .ZIP, or .cdgproj draft to edit lyrics, graphics, outline colors, and sync."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (hasUnsavedEdits) VuAmber else StudioTextSecondary
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    FilledTonalButton(
+                        onClick = onImportCdg,
+                        enabled = !exportState.isExporting,
+                        modifier = Modifier.weight(1f).testTag("export_import_cdg_button")
+                    ) {
+                        Icon(Icons.Default.FolderOpen, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Import CDG")
+                    }
+                    OutlinedButton(
+                        onClick = onSaveProjectDraft,
+                        enabled = !exportState.isExporting,
+                        modifier = Modifier.weight(1f).testTag("export_save_project_button")
+                    ) {
+                        Icon(Icons.Default.Save, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Save Draft")
                     }
                 }
             }

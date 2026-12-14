@@ -606,5 +606,65 @@ class CdgEngineTest {
             assertEquals("[$mode] Expected exact outline pixel count preserved after wipe", beforeBlack, afterWhite)
         }
     }
+
+    @Test
+    fun `editing imported cdg overlays new lyrics cleanly without wiping original opening packets`() {
+        val originalPackets = MutableList(1200) { CdgPacket.EMPTY }
+        val palPkts = CdgEncoder.encodePalette(CdgColor.defaultStudioPalette())
+        originalPackets[0] = palPkts[0]
+        originalPackets[1] = palPkts[1]
+        originalPackets[2] = CdgPacket.memoryPreset(colorIndex = 0, repeat = 0)
+        originalPackets[3] = CdgPacket.borderPreset(colorIndex = 4)
+        originalPackets[4] = CdgPacket.tileBlock(
+            color0 = 0,
+            color1 = 7,
+            row = 2,
+            col = 2,
+            pixelRows = IntArray(12) { 0x3F }
+        )
+
+        val editedImported = CdgProject(
+            title = "Imported Edit",
+            durationMs = 4000L,
+            sourceMode = SourceMode.IMPORTED_CDG,
+            originalPackets = originalPackets,
+            allowOverwriteOriginal = true,
+            lyricConfig = LyricDisplayConfig(
+                titleCardEnabled = true, // Even if true, overlay mode must NOT clobber t=0!
+                countdownDotsEnabled = false,
+                defaultUnsungColor = 1,
+                defaultSungColor = 2,
+                textOutlineEnabled = false,
+                textShadowEnabled = false,
+                fontSizePx = 14
+            ),
+            lyricLines = listOf(
+                LyricLine(
+                    id = "edit1",
+                    text = "EDITED LINE",
+                    startMs = 2000L,
+                    endMs = 3200L,
+                    isTimed = true
+                )
+            )
+        )
+
+        val compiled = CdgCompiler.compile(editedImported, BitmapFont5x7Rasterizer)
+
+        // At 0.3s: original border (4) and opening graphic tile (7) must remain untouched
+        val earlyDec = CdgDecoder()
+        val earlyPkt = CdgCompiler.msToPacket(300L).coerceAtMost(compiled.packets.size)
+        for (i in 0 until earlyPkt) earlyDec.processPacket(compiled.packets[i])
+        assertEquals(4, earlyDec.borderColorIndex)
+        assertEquals(7, earlyDec.pixels[(2 * 12) * CdgConstants.SCREEN_WIDTH + (2 * 6)].toInt())
+
+        // At 2.6s: overlaid lyric wipe is actively drawn on top of the imported stream
+        val midDec = CdgDecoder()
+        val midPkt = CdgCompiler.msToPacket(2600L).coerceAtMost(compiled.packets.size)
+        for (i in 0 until midPkt) midDec.processPacket(compiled.packets[i])
+        val sungCount = midDec.pixels.count { (it.toInt() and 0x0F) == 2 }
+        assertTrue("Expected overlaid edited lyrics to render sung pixels ($sungCount)", sungCount > 15)
+    }
 }
+
 

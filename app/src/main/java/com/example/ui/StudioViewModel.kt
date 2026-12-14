@@ -125,6 +125,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     val canUndo: StateFlow<Boolean> = _canUndo.asStateFlow()
     private val _canRedo = MutableStateFlow(false)
     val canRedo: StateFlow<Boolean> = _canRedo.asStateFlow()
+    private val _hasUnsavedEdits = MutableStateFlow(false)
+    val hasUnsavedEdits: StateFlow<Boolean> = _hasUnsavedEdits.asStateFlow()
 
     // Canvas state
     private val _canvasTool = MutableStateFlow(CanvasDrawTool.PENCIL)
@@ -298,6 +300,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
         val audioChanged = next.audioFilePath != current.audioFilePath
         _project.value = next
+        _hasUnsavedEdits.value = true
         loadAudioAndCompile(next, reloadAudio = audioChanged)
         scheduleAutosave(next)
     }
@@ -361,6 +364,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         playback.pause()
         val fresh = createBlankProject(title = title, artist = artist, durationMs = durationMs)
         applyProjectReplacement(fresh, reloadAudio = true, pushUndo = true)
+        _hasUnsavedEdits.value = false
         playback.seekTo(0L)
         _statusMessage.value = "Created blank project"
     }
@@ -369,6 +373,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         playback.pause()
         val demo = DemoProjectFactory.createDemoProject(appContext)
         applyProjectReplacement(demo, reloadAudio = true, pushUndo = true)
+        _hasUnsavedEdits.value = false
         _statusMessage.value = "Loaded built-in demo: Neon Midnight"
     }
 
@@ -378,8 +383,39 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         when (ext) {
             "cdg" -> openCdgUri(uri, name)
             "zip" -> openZipUri(uri, name)
+            "cdgproj", "json" -> openProjectFileUri(uri, name)
             "lrc", "srt", "vtt", "ass", "ssa", "txt" -> openLyricsUri(uri, name)
-            else -> attachAudioUri(uri, name)
+            else -> openAutoDetectedUri(uri, name)
+        }
+    }
+
+    private fun openAutoDetectedUri(uri: Uri, name: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val head = appContext.contentResolver.openInputStream(uri)?.use { input ->
+                val buf = ByteArray(512)
+                val n = input.read(buf)
+                if (n > 0) buf.copyOf(n) else ByteArray(0)
+            } ?: ByteArray(0)
+
+            val trimmedHead = String(head, Charsets.UTF_8).trimStart()
+            val isZip = head.size >= 4 &&
+                head[0] == 0x50.toByte() && head[1] == 0x4B.toByte() &&
+                head[2] == 0x03.toByte() && head[3] == 0x04.toByte()
+            val isProjectJson = trimmedHead.startsWith("{") &&
+                (trimmedHead.contains("\"lyricConfig\"") || trimmedHead.contains("\"sourceMode\""))
+            val looksLikeCdg = head.size >= CdgConstants.PACKET_SIZE &&
+                (0 until minOf(head.size / CdgConstants.PACKET_SIZE, 16)).any { p ->
+                    (head[p * CdgConstants.PACKET_SIZE].toInt() and CdgConstants.CDG_MASK) == CdgConstants.CDG_COMMAND
+                }
+
+            withContext(Dispatchers.Main) {
+                when {
+                    isZip -> openZipUri(uri, name)
+                    isProjectJson -> openProjectFileUri(uri, name)
+                    looksLikeCdg -> openCdgUri(uri, name)
+                    else -> attachAudioUri(uri, name)
+                }
+            }
         }
     }
 
@@ -458,27 +494,58 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         _lyricsImportSession.value = null
     }
 
+    private fun extractInitialPalette(packets: List<com.example.cdg.CdgPacket>): List<CdgColor> {
+        val dec = CdgDecoder()
+        var sawLow = false
+        var sawHigh = false
+        val scanLimit = minOf(packets.size, 1500)
+        for (i in 0 until scanLimit) {
+            val pkt = packets[i]
+            dec.processPacket(pkt)
+            if (pkt.isGraphicsPacket) {
+                if (pkt.instruction == CdgConstants.INSTR_LOAD_COLORS_LOW) sawLow = true
+                if (pkt.instruction == CdgConstants.INSTR_LOAD_COLORS_HIGH) sawHigh = true
+                if (sawLow && sawHigh) break
+            }
+        }
+        return if (sawLow || sawHigh) dec.paletteColors.toList() else CdgColor.defaultStudioPalette()
+    }
+
     fun openCdgUri(uri: Uri, fileName: String? = null) {
         viewModelScope.launch(Dispatchers.IO) {
             val bytes = appContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
                 ?: return@launch
-            val packets = CdgStreamCodec.readFromBytes(bytes)
-            val durationMs = CdgCompiler.packetToMs(packets.size).coerceAtLeast(3000L)
             val name = (fileName ?: queryFileName(uri) ?: "Imported").substringBeforeLast('.')
-            val imported = CdgProject(
-                title = name,
-                durationMs = durationMs,
-                audioFilePath = _project.value.audioFilePath,
-                audioFileName = _project.value.audioFileName,
-                sourceMode = SourceMode.IMPORTED_CDG,
-                originalPackets = packets
-            )
             withContext(Dispatchers.Main) {
-                playback.pause()
-                applyProjectReplacement(imported, reloadAudio = false, pushUndo = true)
-                _statusMessage.value = "Opened .cdg (${packets.size} packets)"
+                importCdgBytes(bytes, name)
             }
         }
+    }
+
+    fun importCdgBytes(bytes: ByteArray, titleName: String) {
+        val packets = CdgStreamCodec.readFromBytes(bytes)
+        if (packets.isEmpty()) {
+            _statusMessage.value = "Selected file contains no valid CD+G packets"
+            return
+        }
+        val durationMs = CdgCompiler.packetToMs(packets.size).coerceAtLeast(3000L)
+        val extractedPalette = extractInitialPalette(packets)
+        val imported = CdgProject(
+            title = titleName.ifBlank { "Imported CD+G" },
+            durationMs = durationMs,
+            audioFilePath = _project.value.audioFilePath,
+            audioFileName = _project.value.audioFileName,
+            sourceMode = SourceMode.IMPORTED_CDG,
+            originalPackets = packets,
+            allowOverwriteOriginal = true,
+            palette = extractedPalette,
+            lyricConfig = LyricDisplayConfig(titleCardEnabled = false)
+        )
+        playback.pause()
+        applyProjectReplacement(imported, reloadAudio = false, pushUndo = true)
+        _hasUnsavedEdits.value = false
+        playback.seekTo(0L)
+        _statusMessage.value = "Imported .cdg (${packets.size} packets) — ready to edit"
     }
 
     fun openZipUri(uri: Uri, fileName: String? = null) {
@@ -490,18 +557,66 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             }
             val packets = CdgStreamCodec.readFromBytes(extracted.cdgBytes)
             val durationMs = CdgCompiler.packetToMs(packets.size).coerceAtLeast(3000L)
+            val extractedPalette = extractInitialPalette(packets)
             val imported = CdgProject(
                 title = extracted.baseName,
                 durationMs = durationMs,
                 audioFilePath = extracted.audioFile?.absolutePath,
                 audioFileName = extracted.audioFile?.name,
                 sourceMode = SourceMode.IMPORTED_CDG,
-                originalPackets = packets
+                originalPackets = packets,
+                allowOverwriteOriginal = true,
+                palette = extractedPalette,
+                lyricConfig = LyricDisplayConfig(titleCardEnabled = false)
             )
             playback.pause()
             applyProjectReplacement(imported, reloadAudio = true, pushUndo = true)
-            _statusMessage.value = "Opened MP3+G ZIP (${packets.size} packets)"
+            _hasUnsavedEdits.value = false
+            playback.seekTo(0L)
+            _statusMessage.value = "Imported MP3+G ZIP (${packets.size} packets) — ready to edit"
         }
+    }
+
+    fun openProjectFileUri(uri: Uri, fileName: String? = null) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val rawText = appContext.contentResolver.openInputStream(uri)?.use {
+                    it.bufferedReader(Charsets.UTF_8).readText()
+                } ?: return@launch
+                val restored = ProjectSerializer.fromJson(org.json.JSONObject(rawText))
+                val validAudioPath = restored.audioFilePath?.takeIf { File(it).exists() }
+                val cleanProject = restored.copy(
+                    audioFilePath = validAudioPath,
+                    audioFileName = if (validAudioPath != null) restored.audioFileName else null
+                )
+                withContext(Dispatchers.Main) {
+                    playback.pause()
+                    applyProjectReplacement(cleanProject, reloadAudio = true, pushUndo = true)
+                    _hasUnsavedEdits.value = false
+                    playback.seekTo(0L)
+                    _statusMessage.value = "Opened editable project: ${cleanProject.title}"
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    _statusMessage.value = "Could not open project file: ${e.message ?: "invalid format"}"
+                }
+            }
+        }
+    }
+
+    fun resetImportedEdits() {
+        val current = _project.value
+        if (current.sourceMode != SourceMode.IMPORTED_CDG || !current.hasUserEditsOverOriginal) return
+        updateProject { proj ->
+            proj.copy(
+                paletteEvents = emptyList(),
+                clearEvents = emptyList(),
+                graphicLayers = emptyList(),
+                lyricLines = emptyList(),
+                rawOverrides = emptyList()
+            )
+        }
+        _statusMessage.value = "Reset edits back to original imported .CDG"
     }
 
     fun attachAudioUri(uri: Uri, fileName: String? = null) {
@@ -1347,6 +1462,19 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         _statusMessage.value = "Export cancelled"
     }
 
+    fun exportProjectFile(uri: Uri) {
+        val proj = _project.value
+        startExportJob("Saving editable project (.cdgproj)...") {
+            withContext(Dispatchers.IO) {
+                val jsonBytes = ProjectSerializer.toJson(proj).toString().toByteArray(Charsets.UTF_8)
+                _exportState.value = ExportTaskState(true, 0.7f, "Writing ${jsonBytes.size} bytes...")
+                appContext.contentResolver.openOutputStream(uri)?.use { it.write(jsonBytes) }
+            }
+            _hasUnsavedEdits.value = false
+            _statusMessage.value = "Saved editable project draft (.cdgproj)"
+        }
+    }
+
     fun exportCdg(uri: Uri) {
         val packets = _compiled.value?.packets ?: return
         startExportJob("Exporting .cdg...") {
@@ -1355,6 +1483,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 _exportState.value = ExportTaskState(true, 0.6f, "Writing ${bytes.size} bytes...")
                 appContext.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
             }
+            _hasUnsavedEdits.value = false
             _statusMessage.value = "Exported .cdg (${packets.size} packets)"
         }
     }
@@ -1376,6 +1505,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }
             }
+            _hasUnsavedEdits.value = false
             _statusMessage.value = "Exported MP3+G ZIP"
         }
     }

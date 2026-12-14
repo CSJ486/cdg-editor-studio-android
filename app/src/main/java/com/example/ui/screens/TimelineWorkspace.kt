@@ -31,9 +31,11 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.FastRewind
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Navigation
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material.icons.filled.ZoomOut
 import androidx.compose.material3.FilledTonalButton
@@ -111,6 +113,8 @@ fun TimelineWorkspace(
     onAddClearAtPlayhead: () -> Unit,
     onDeleteClear: (String) -> Unit,
     onToggleOverwriteOriginal: (Boolean) -> Unit,
+    onImportCdg: () -> Unit = {},
+    onResetImportedEdits: () -> Unit = {},
     onOpenPacketInspectorAt: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -262,16 +266,16 @@ fun TimelineWorkspace(
             }
         }
 
-        // Timeline Toolbar (Zoom, Onsets, Clear @Now)
+        // Timeline Toolbar (Zoom, Onsets, Import CDG, Clear @Now)
         Surface(color = StudioPanel, shape = MaterialTheme.shapes.medium) {
-            Row(
+            FlowRow(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 10.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                     IconButton(
                         onClick = { zoom = (zoom / 1.4f).coerceAtLeast(0.5f) },
                         modifier = Modifier.testTag("timeline_zoom_out")
@@ -285,14 +289,20 @@ fun TimelineWorkspace(
                     ) {
                         Icon(Icons.Default.ZoomIn, contentDescription = "Zoom in timeline")
                     }
-                    FilterChip(
-                        selected = showOnsets,
-                        onClick = { showOnsets = !showOnsets },
-                        label = { Text("Onsets (${onsetsMs.size})") },
-                        modifier = Modifier.testTag("timeline_onsets_toggle")
-                    )
                 }
-
+                FilterChip(
+                    selected = showOnsets,
+                    onClick = { showOnsets = !showOnsets },
+                    label = { Text("Onsets (${onsetsMs.size})") },
+                    modifier = Modifier.testTag("timeline_onsets_toggle")
+                )
+                FilterChip(
+                    selected = project.sourceMode == SourceMode.IMPORTED_CDG,
+                    onClick = onImportCdg,
+                    leadingIcon = { Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    label = { Text("Import CDG") },
+                    modifier = Modifier.testTag("timeline_import_cdg_button")
+                )
                 FilterChip(
                     selected = false,
                     onClick = onAddClearAtPlayhead,
@@ -304,30 +314,66 @@ fun TimelineWorkspace(
         }
 
         if (project.sourceMode == SourceMode.IMPORTED_CDG) {
-            Surface(color = StudioPanelElevated, shape = MaterialTheme.shapes.small) {
-                Row(
+            Surface(
+                color = StudioPanelElevated,
+                shape = MaterialTheme.shapes.small,
+                modifier = Modifier.testTag("imported_cdg_edit_banner")
+            ) {
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Imported CD+G Edit Mode", style = MaterialTheme.typography.titleSmall)
-                        Text(
-                            if (project.allowOverwriteOriginal)
-                                "Overwriting original packets allowed"
-                            else
-                                "Safe mode: edits only use empty packet slots",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = StudioTextSecondary
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "Imported CD+G Edit Mode (${project.originalPackets.size} pkts)",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = PhosphorCyan
+                            )
+                            Text(
+                                if (project.allowOverwriteOriginal)
+                                    "Direct edit: overwrites original packets where needed"
+                                else
+                                    "Safe mode: edits only use empty packet slots",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = StudioTextSecondary
+                            )
+                        }
+                        Switch(
+                            checked = project.allowOverwriteOriginal,
+                            onCheckedChange = onToggleOverwriteOriginal,
+                            modifier = Modifier.testTag("allow_overwrite_switch")
                         )
                     }
-                    Switch(
-                        checked = project.allowOverwriteOriginal,
-                        onCheckedChange = onToggleOverwriteOriginal,
-                        modifier = Modifier.testTag("allow_overwrite_switch")
-                    )
+                    if (project.hasUserEditsOverOriginal) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                "Edits: ${project.lyricLines.size} lyrics • ${project.graphicLayers.size} layers • ${project.clearEvents.size} clears",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = VuAmber,
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedButton(
+                                onClick = onResetImportedEdits,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier.testTag("reset_imported_cdg_edits_button")
+                            ) {
+                                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Reset Edits", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
                 }
             }
         }
