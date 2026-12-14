@@ -15,7 +15,8 @@ import java.util.zip.ZipOutputStream
 data class ExtractedMp3G(
     val cdgBytes: ByteArray,
     val audioFile: File?,
-    val baseName: String
+    val baseName: String,
+    val projectJson: String? = null
 )
 
 object ZipHandler {
@@ -26,6 +27,7 @@ object ZipHandler {
         val workDir = File(context.cacheDir, "imported_zip_${System.currentTimeMillis()}").apply { mkdirs() }
         var cdgBytes: ByteArray? = null
         var audioFile: File? = null
+        var projectJson: String? = null
         var baseName = "Imported"
 
         context.contentResolver.openInputStream(uri)?.use { rawIn ->
@@ -42,6 +44,8 @@ object ZipHandler {
                             val outFile = File(workDir, safeName)
                             FileOutputStream(outFile).use { zis.copyTo(it) }
                             audioFile = outFile
+                        } else if (ext == "cdgproj" && projectJson == null) {
+                            projectJson = zis.readBytes().toString(Charsets.UTF_8)
                         }
                     }
                     zis.closeEntry()
@@ -50,7 +54,7 @@ object ZipHandler {
             }
         }
         val bytes = cdgBytes ?: return@withContext null
-        ExtractedMp3G(cdgBytes = bytes, audioFile = audioFile, baseName = baseName)
+        ExtractedMp3G(cdgBytes = bytes, audioFile = audioFile, baseName = baseName, projectJson = projectJson)
     }
 
     suspend fun writeMp3GZip(
@@ -60,6 +64,7 @@ object ZipHandler {
         cdgBytes: ByteArray,
         audioPathOrUri: String?,
         audioExtFallback: String = "wav",
+        projectJson: String? = null,
         onProgress: (Float) -> Unit = {}
     ) = withContext(Dispatchers.IO) {
         val safeBase = baseName.replace(Regex("""[^a-zA-Z0-9._ -]"""), "_").ifBlank { "karaoke" }
@@ -68,7 +73,7 @@ object ZipHandler {
             zos.putNextEntry(ZipEntry("$safeBase.cdg"))
             zos.write(cdgBytes)
             zos.closeEntry()
-            onProgress(0.5f)
+            onProgress(0.45f)
 
             if (!audioPathOrUri.isNullOrBlank()) {
                 val audioInput: InputStream? = if (audioPathOrUri.startsWith("content://") || audioPathOrUri.startsWith("file://")) {
@@ -87,7 +92,15 @@ object ZipHandler {
                     zos.closeEntry()
                 }
             }
+            onProgress(0.85f)
+
+            if (!projectJson.isNullOrBlank()) {
+                zos.putNextEntry(ZipEntry("$safeBase.cdgproj"))
+                zos.write(projectJson.toByteArray(Charsets.UTF_8))
+                zos.closeEntry()
+            }
             onProgress(1.0f)
         }
     }
 }
+

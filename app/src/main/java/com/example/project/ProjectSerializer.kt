@@ -188,6 +188,29 @@ object ProjectSerializer {
         }
         root.put("rawOverrides", ovArr)
 
+        if (project.importedRegions.isNotEmpty()) {
+            val regArr = JSONArray()
+            project.importedRegions.forEach { r ->
+                regArr.put(JSONObject().apply {
+                    put("lyricLineId", r.lyricLineId)
+                    put("originalStartMs", r.originalStartMs)
+                    put("originalEndMs", r.originalEndMs)
+                    put("originalText", r.originalText)
+                    put("drawStartPkt", r.drawStartPkt)
+                    put("wipeStartPkt", r.wipeStartPkt)
+                    put("wipeEndPkt", r.wipeEndPkt)
+                    put("minRow", r.minRow)
+                    put("maxRow", r.maxRow)
+                    put("minCol", r.minCol)
+                    put("maxCol", r.maxCol)
+                    put("lineSlotIndex", r.lineSlotIndex)
+                })
+            }
+            root.put("importedRegions", regArr)
+        }
+        project.importedOriginalAlignment?.let { root.put("importedOriginalAlignment", it.name) }
+        root.put("rebuildImportedFromTracks", project.rebuildImportedFromTracks)
+
         return root
     }
 
@@ -360,6 +383,33 @@ object ProjectSerializer {
             }
         }
 
+        val importedRegions = mutableListOf<ImportedLyricRegion>()
+        val regArr = root.optJSONArray("importedRegions")
+        if (regArr != null) {
+            for (i in 0 until regArr.length()) {
+                val o = regArr.getJSONObject(i)
+                importedRegions.add(
+                    ImportedLyricRegion(
+                        lyricLineId = o.getString("lyricLineId"),
+                        originalStartMs = o.getLong("originalStartMs"),
+                        originalEndMs = o.getLong("originalEndMs"),
+                        originalText = o.optString("originalText", ""),
+                        drawStartPkt = o.getInt("drawStartPkt"),
+                        wipeStartPkt = o.getInt("wipeStartPkt"),
+                        wipeEndPkt = o.getInt("wipeEndPkt"),
+                        minRow = o.getInt("minRow"),
+                        maxRow = o.getInt("maxRow"),
+                        minCol = o.getInt("minCol"),
+                        maxCol = o.getInt("maxCol"),
+                        lineSlotIndex = o.optInt("lineSlotIndex", 0)
+                    )
+                )
+            }
+        }
+        val origAlign = root.optString("importedOriginalAlignment").takeIf { it.isNotBlank() }?.let {
+            runCatching { LyricTextAlignment.valueOf(it) }.getOrNull()
+        }
+
         return CdgProject(
             id = root.optString("id", "recovered"),
             title = root.optString("title", "Untitled"),
@@ -380,7 +430,10 @@ object ProjectSerializer {
             graphicLayers = layers,
             lyricLines = lines,
             lyricConfig = cfg,
-            rawOverrides = overrides
+            rawOverrides = overrides,
+            importedRegions = importedRegions,
+            importedOriginalAlignment = origAlign,
+            rebuildImportedFromTracks = root.optBoolean("rebuildImportedFromTracks", false)
         )
     }
 }

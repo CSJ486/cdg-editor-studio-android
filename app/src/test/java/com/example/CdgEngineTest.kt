@@ -665,6 +665,115 @@ class CdgEngineTest {
         val sungCount = midDec.pixels.count { (it.toInt() and 0x0F) == 2 }
         assertTrue("Expected overlaid edited lyrics to render sung pixels ($sungCount)", sungCount > 15)
     }
+
+    @Test
+    fun `decompiler extracts lyric lines scenes and supports live position move and background edits on imported cdg`() {
+        // 1) Build a raw Green Screen 2-line karaoke .CDG stream
+        val greenPalette = CdgColor.defaultStudioPalette().toMutableList().apply {
+            this[0] = ScreenBackgroundPreset.GREEN.color
+        }
+        val sourceProject = CdgProject(
+            title = "Green Screen Test",
+            durationMs = 8000L,
+            palette = greenPalette,
+            lyricConfig = LyricDisplayConfig(
+                titleCardEnabled = false,
+                countdownDotsEnabled = false,
+                linesPerPage = 2,
+                displayMode = LyricDisplayMode.ROLLING_SWAP,
+                textAlignment = LyricTextAlignment.CENTER,
+                textOutlineEnabled = true,
+                textShadowEnabled = false,
+                fontSizePx = 14
+            ),
+            lyricLines = listOf(
+                LyricLine(id = "src1", text = "SO YOURE LEAVIN", startMs = 2000L, endMs = 3500L, isTimed = true),
+                LyricLine(id = "src2", text = "IN THE MORNIN", startMs = 4000L, endMs = 5500L, isTimed = true)
+            )
+        )
+        val rawBytes = CdgStreamCodec.writeToBytes(CdgCompiler.compile(sourceProject, BitmapFont5x7Rasterizer).packets)
+        val rawPackets = CdgStreamCodec.readFromBytes(rawBytes)
+
+        // 2) Decompile raw .CDG without any companion metadata
+        val decompiled = com.example.project.CdgDecompiler.decompile(rawPackets)
+        assertEquals("Expected 2 extracted lyric wipe lines", 2, decompiled.lyricLines.size)
+        assertEquals("Expected 2 imported lyric regions", 2, decompiled.importedRegions.size)
+        assertTrue("Expected extracted graphic scene layers", decompiled.graphicLayers.isNotEmpty())
+        assertEquals("Expected Green Screen palette extracted", ScreenBackgroundPreset.GREEN.color, decompiled.palette[0])
+        assertTrue("Line 1 start near 2000ms (${decompiled.lyricLines[0].startMs})", decompiled.lyricLines[0].startMs in 1700L..2300L)
+        assertTrue("Line 2 start near 4000ms (${decompiled.lyricLines[1].startMs})", decompiled.lyricLines[1].startMs in 3700L..4300L)
+
+        val importedBase = CdgProject(
+            title = "Imported Raw",
+            durationMs = CdgCompiler.packetToMs(rawPackets.size),
+            sourceMode = SourceMode.IMPORTED_CDG,
+            originalPackets = rawPackets,
+            allowOverwriteOriginal = true,
+            palette = decompiled.palette,
+            paletteEvents = decompiled.paletteEvents,
+            clearEvents = decompiled.clearEvents,
+            graphicLayers = decompiled.graphicLayers,
+            lyricLines = decompiled.lyricLines,
+            lyricConfig = decompiled.lyricConfig,
+            importedRegions = decompiled.importedRegions,
+            importedOriginalPalette = decompiled.palette,
+            importedOriginalAlignment = decompiled.lyricConfig.textAlignment,
+            importedOriginalGraphicIds = decompiled.graphicLayers.map { it.id }.toSet(),
+            importedOriginalClearIds = decompiled.clearEvents.map { it.id }.toSet(),
+            importedOriginalPaletteEventIds = decompiled.paletteEvents.map { it.id }.toSet()
+        )
+
+        fun avgXInYBand(pixels: ByteArray, yStart: Int, yEnd: Int, color: Int): Double {
+            var sumX = 0L
+            var count = 0
+            for (y in yStart until yEnd) {
+                val off = y * CdgConstants.SCREEN_WIDTH
+                for (x in CdgConstants.SAFE_LEFT until CdgConstants.SAFE_RIGHT) {
+                    if ((pixels[off + x].toInt() and 0x0F) == color) {
+                        sumX += x
+                        count++
+                    }
+                }
+            }
+            return if (count == 0) 0.0 else sumX.toDouble() / count.toDouble()
+        }
+
+        // 3) Live Position / Alignment Change: switch CENTER -> FIRST_LEFT_SECOND_RIGHT
+        val repositioned = importedBase.copy(
+            lyricConfig = importedBase.lyricConfig.copy(textAlignment = LyricTextAlignment.FIRST_LEFT_SECOND_RIGHT)
+        )
+        val reposPackets = CdgCompiler.compile(repositioned, BitmapFont5x7Rasterizer).packets
+        val posDec = CdgDecoder()
+        val samplePkt = CdgCompiler.msToPacket(1950L).coerceAtMost(reposPackets.size)
+        for (i in 0 until samplePkt) posDec.processPacket(reposPackets[i])
+        val midY = (CdgConstants.SAFE_TOP + CdgConstants.SAFE_BOTTOM) / 2
+        val topAvgX = avgXInYBand(posDec.pixels, CdgConstants.SAFE_TOP, midY, decompiled.lyricConfig.defaultUnsungColor)
+        val botAvgX = avgXInYBand(posDec.pixels, midY, CdgConstants.SAFE_BOTTOM, decompiled.lyricConfig.defaultUnsungColor)
+        assertTrue("1st line should move LEFT (topAvgX=$topAvgX)", topAvgX in 1.0..135.0)
+        assertTrue("2nd line should move RIGHT (botAvgX=$botAvgX)", botAvgX > 165.0)
+
+        // 4) Live Timeline Move: slide Line 1 left by -1000ms (starts around 1000ms instead of 2000ms)
+        val movedLine1 = importedBase.lyricLines.mapIndexed { idx, line ->
+            if (idx == 0) line.copy(startMs = (line.startMs - 1000L).coerceAtLeast(100L), endMs = (line.endMs - 1000L).coerceAtLeast(400L))
+            else line
+        }
+        val movedPackets = CdgCompiler.compile(importedBase.copy(lyricLines = movedLine1), BitmapFont5x7Rasterizer).packets
+        val moveDec = CdgDecoder()
+        val at1500 = CdgCompiler.msToPacket(1500L).coerceAtMost(movedPackets.size)
+        for (i in 0 until at1500) moveDec.processPacket(movedPackets[i])
+        val sungAt1500 = moveDec.pixels.count { (it.toInt() and 0x0F) == decompiled.lyricConfig.defaultSungColor }
+        assertTrue("Expected moved Line 1 to already be wiping at 1.5s ($sungAt1500)", sungAt1500 > 10)
+
+        // 5) Live Background Recolor: switch Green Screen -> Blue Screen on imported CD+G
+        val bluePal = importedBase.palette.toMutableList().apply { this[0] = ScreenBackgroundPreset.BLUE.color }
+        val recoloredPackets = CdgCompiler.compile(importedBase.copy(palette = bluePal), BitmapFont5x7Rasterizer).packets
+        val bgDec = CdgDecoder()
+        for (i in 0 until CdgCompiler.msToPacket(500L).coerceAtMost(recoloredPackets.size)) bgDec.processPacket(recoloredPackets[i])
+        val argb = IntArray(CdgConstants.PIXEL_COUNT)
+        bgDec.renderArgb(argb)
+        assertEquals(ScreenBackgroundPreset.BLUE.color.toArgb(), argb[15 * 300 + 15])
+    }
 }
+
 
 

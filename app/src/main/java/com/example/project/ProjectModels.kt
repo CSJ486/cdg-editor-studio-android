@@ -150,14 +150,56 @@ data class CdgProject(
     val graphicLayers: List<GraphicLayerItem> = emptyList(),
     val lyricLines: List<LyricLine> = emptyList(),
     val lyricConfig: LyricDisplayConfig = LyricDisplayConfig(),
-    val rawOverrides: List<RawPacketOverride> = emptyList()
+    val rawOverrides: List<RawPacketOverride> = emptyList(),
+    val importedRegions: List<ImportedLyricRegion> = emptyList(),
+    val importedOriginalPalette: List<CdgColor>? = null,
+    val importedOriginalAlignment: LyricTextAlignment? = null,
+    val importedOriginalGraphicIds: Set<String> = emptySet(),
+    val importedOriginalClearIds: Set<String> = emptySet(),
+    val importedOriginalPaletteEventIds: Set<String> = emptySet(),
+    val rebuildImportedFromTracks: Boolean = false
 ) {
+    val hasImportedPaletteEdit: Boolean
+        get() = importedOriginalPalette != null && palette != importedOriginalPalette
+
+    val hasImportedAlignmentEdit: Boolean
+        get() = importedOriginalAlignment != null && lyricConfig.textAlignment != importedOriginalAlignment
+
+    val hasImportedRegionTimingEdit: Boolean
+        get() {
+            if (importedRegions.isEmpty()) return false
+            val byId = lyricLines.associateBy { it.id }
+            return importedRegions.any { r ->
+                val line = byId[r.lyricLineId]
+                line == null || line.startMs != r.originalStartMs || line.endMs != r.originalEndMs
+            }
+        }
+
+    val hasImportedTextEdit: Boolean
+        get() {
+            if (importedRegions.isEmpty()) return false
+            val byId = lyricLines.associateBy { it.id }
+            if (lyricLines.size > importedRegions.size) return true
+            return importedRegions.any { r ->
+                val line = byId[r.lyricLineId]
+                line != null && line.text != r.originalText
+            }
+        }
+
+    val hasNewOverlayEvents: Boolean
+        get() = paletteEvents.any { it.id !in importedOriginalPaletteEventIds } ||
+            clearEvents.any { it.id !in importedOriginalClearIds } ||
+            graphicLayers.any { it.id !in importedOriginalGraphicIds } ||
+            (importedRegions.isEmpty() && lyricLines.isNotEmpty())
+
     val hasUserEditsOverOriginal: Boolean
-        get() = paletteEvents.isNotEmpty() ||
-            clearEvents.isNotEmpty() ||
-            graphicLayers.isNotEmpty() ||
-            lyricLines.isNotEmpty() ||
-            rawOverrides.isNotEmpty()
+        get() = rebuildImportedFromTracks ||
+            rawOverrides.isNotEmpty() ||
+            hasImportedPaletteEdit ||
+            hasImportedAlignmentEdit ||
+            hasImportedRegionTimingEdit ||
+            hasImportedTextEdit ||
+            hasNewOverlayEvents
 }
 
 data class LateGraphicWarning(

@@ -22,7 +22,9 @@ import com.example.lyrics.LyricSyllable
 import com.example.lyrics.TextEncodingOption
 import com.example.project.AndroidTextRasterizer
 import com.example.project.CdgCompiler
+import com.example.project.CdgDecompiler
 import com.example.project.CdgProject
+import com.example.project.CdgProjectCompanion
 import com.example.project.ClearEvent
 import com.example.project.DemoProjectFactory
 import com.example.project.GraphicLayerItem
@@ -494,21 +496,63 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         _lyricsImportSession.value = null
     }
 
-    private fun extractInitialPalette(packets: List<com.example.cdg.CdgPacket>): List<CdgColor> {
-        val dec = CdgDecoder()
-        var sawLow = false
-        var sawHigh = false
-        val scanLimit = minOf(packets.size, 1500)
-        for (i in 0 until scanLimit) {
-            val pkt = packets[i]
-            dec.processPacket(pkt)
-            if (pkt.isGraphicsPacket) {
-                if (pkt.instruction == CdgConstants.INSTR_LOAD_COLORS_LOW) sawLow = true
-                if (pkt.instruction == CdgConstants.INSTR_LOAD_COLORS_HIGH) sawHigh = true
-                if (sawLow && sawHigh) break
+    private fun buildImportedCdgProject(
+        bytes: ByteArray,
+        titleName: String,
+        audioFilePath: String?,
+        audioFileName: String?,
+        embeddedProjectJson: String? = null
+    ): Pair<CdgProject, String>? {
+        // 1) Try embedded .cdgproj (from ZIP) or local Studio companion cache (exact full editable restore!)
+        val restoredCompanion: CdgProject? = embeddedProjectJson?.let { raw ->
+            runCatching { ProjectSerializer.fromJson(org.json.JSONObject(raw)) }.getOrNull()
+        } ?: CdgProjectCompanion.findCompanion(appContext, bytes)
+
+        if (restoredCompanion != null) {
+            val resolvedAudioPath = audioFilePath?.takeIf { File(it).exists() }
+                ?: restoredCompanion.audioFilePath?.takeIf { File(it).exists() }
+            val resolvedAudioName = when {
+                audioFilePath != null && File(audioFilePath).exists() -> audioFileName
+                resolvedAudioPath != null -> restoredCompanion.audioFileName
+                else -> null
             }
+            val fullProject = restoredCompanion.copy(
+                title = restoredCompanion.title.ifBlank { titleName.ifBlank { "Imported CD+G" } },
+                audioFilePath = resolvedAudioPath,
+                audioFileName = resolvedAudioName
+            )
+            return fullProject to "Restored editable CD+G (${fullProject.lyricLines.size} lines, ${fullProject.graphicLayers.size} layers)"
         }
-        return if (sawLow || sawHigh) dec.paletteColors.toList() else CdgColor.defaultStudioPalette()
+
+        // 2) Decompile raw .CDG packet stream into editable Timeline tracks + live region mappings
+        val packets = CdgStreamCodec.readFromBytes(bytes)
+        if (packets.isEmpty()) return null
+        val durationMs = CdgCompiler.packetToMs(packets.size).coerceAtLeast(3000L)
+        val decompiled = CdgDecompiler.decompile(packets)
+        val imported = CdgProject(
+            title = titleName.ifBlank { "Imported CD+G" },
+            durationMs = durationMs,
+            audioFilePath = audioFilePath,
+            audioFileName = audioFileName,
+            sourceMode = SourceMode.IMPORTED_CDG,
+            originalPackets = packets,
+            allowOverwriteOriginal = true,
+            palette = decompiled.palette,
+            paletteEvents = decompiled.paletteEvents,
+            clearEvents = decompiled.clearEvents,
+            graphicLayers = decompiled.graphicLayers,
+            lyricLines = decompiled.lyricLines,
+            lyricConfig = decompiled.lyricConfig,
+            importedRegions = decompiled.importedRegions,
+            importedOriginalPalette = decompiled.palette,
+            importedOriginalAlignment = decompiled.lyricConfig.textAlignment,
+            importedOriginalGraphicIds = decompiled.graphicLayers.map { it.id }.toSet(),
+            importedOriginalClearIds = decompiled.clearEvents.map { it.id }.toSet(),
+            importedOriginalPaletteEventIds = decompiled.paletteEvents.map { it.id }.toSet()
+        )
+        val summary = "Imported .cdg: ${decompiled.lyricLines.size} lyric lines, " +
+            "${decompiled.graphicLayers.size} scenes, ${decompiled.clearEvents.size} clears"
+        return imported to summary
     }
 
     fun openCdgUri(uri: Uri, fileName: String? = null) {
@@ -516,36 +560,48 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             val bytes = appContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
                 ?: return@launch
             val name = (fileName ?: queryFileName(uri) ?: "Imported").substringBeforeLast('.')
+            val curAudioPath = _project.value.audioFilePath
+            val curAudioName = _project.value.audioFileName
+            val built = withContext(Dispatchers.Default) {
+                buildImportedCdgProject(
+                    bytes = bytes,
+                    titleName = name,
+                    audioFilePath = curAudioPath,
+                    audioFileName = curAudioName
+                )
+            }
             withContext(Dispatchers.Main) {
-                importCdgBytes(bytes, name)
+                if (built == null) {
+                    _statusMessage.value = "Selected file contains no valid CD+G packets"
+                } else {
+                    val (imported, msg) = built
+                    playback.pause()
+                    applyProjectReplacement(imported, reloadAudio = imported.audioFilePath != curAudioPath, pushUndo = true)
+                    _hasUnsavedEdits.value = false
+                    playback.seekTo(0L)
+                    _statusMessage.value = msg
+                }
             }
         }
     }
 
     fun importCdgBytes(bytes: ByteArray, titleName: String) {
-        val packets = CdgStreamCodec.readFromBytes(bytes)
-        if (packets.isEmpty()) {
+        val built = buildImportedCdgProject(
+            bytes = bytes,
+            titleName = titleName,
+            audioFilePath = _project.value.audioFilePath,
+            audioFileName = _project.value.audioFileName
+        )
+        if (built == null) {
             _statusMessage.value = "Selected file contains no valid CD+G packets"
             return
         }
-        val durationMs = CdgCompiler.packetToMs(packets.size).coerceAtLeast(3000L)
-        val extractedPalette = extractInitialPalette(packets)
-        val imported = CdgProject(
-            title = titleName.ifBlank { "Imported CD+G" },
-            durationMs = durationMs,
-            audioFilePath = _project.value.audioFilePath,
-            audioFileName = _project.value.audioFileName,
-            sourceMode = SourceMode.IMPORTED_CDG,
-            originalPackets = packets,
-            allowOverwriteOriginal = true,
-            palette = extractedPalette,
-            lyricConfig = LyricDisplayConfig(titleCardEnabled = false)
-        )
+        val (imported, msg) = built
         playback.pause()
         applyProjectReplacement(imported, reloadAudio = false, pushUndo = true)
         _hasUnsavedEdits.value = false
         playback.seekTo(0L)
-        _statusMessage.value = "Imported .cdg (${packets.size} packets) — ready to edit"
+        _statusMessage.value = msg
     }
 
     fun openZipUri(uri: Uri, fileName: String? = null) {
@@ -555,25 +611,25 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 _statusMessage.value = "No .cdg found inside ZIP"
                 return@launch
             }
-            val packets = CdgStreamCodec.readFromBytes(extracted.cdgBytes)
-            val durationMs = CdgCompiler.packetToMs(packets.size).coerceAtLeast(3000L)
-            val extractedPalette = extractInitialPalette(packets)
-            val imported = CdgProject(
-                title = extracted.baseName,
-                durationMs = durationMs,
-                audioFilePath = extracted.audioFile?.absolutePath,
-                audioFileName = extracted.audioFile?.name,
-                sourceMode = SourceMode.IMPORTED_CDG,
-                originalPackets = packets,
-                allowOverwriteOriginal = true,
-                palette = extractedPalette,
-                lyricConfig = LyricDisplayConfig(titleCardEnabled = false)
-            )
+            val built = withContext(Dispatchers.Default) {
+                buildImportedCdgProject(
+                    bytes = extracted.cdgBytes,
+                    titleName = extracted.baseName,
+                    audioFilePath = extracted.audioFile?.absolutePath,
+                    audioFileName = extracted.audioFile?.name,
+                    embeddedProjectJson = extracted.projectJson
+                )
+            }
+            if (built == null) {
+                _statusMessage.value = "ZIP contains no valid CD+G packets"
+                return@launch
+            }
+            val (imported, msg) = built
             playback.pause()
             applyProjectReplacement(imported, reloadAudio = true, pushUndo = true)
             _hasUnsavedEdits.value = false
             playback.seekTo(0L)
-            _statusMessage.value = "Imported MP3+G ZIP (${packets.size} packets) — ready to edit"
+            _statusMessage.value = msg
         }
     }
 
@@ -607,13 +663,23 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun resetImportedEdits() {
         val current = _project.value
         if (current.sourceMode != SourceMode.IMPORTED_CDG || !current.hasUserEditsOverOriginal) return
+        val decompiled = CdgDecompiler.decompile(current.originalPackets)
         updateProject { proj ->
             proj.copy(
-                paletteEvents = emptyList(),
-                clearEvents = emptyList(),
-                graphicLayers = emptyList(),
-                lyricLines = emptyList(),
-                rawOverrides = emptyList()
+                palette = decompiled.palette,
+                paletteEvents = decompiled.paletteEvents,
+                clearEvents = decompiled.clearEvents,
+                graphicLayers = decompiled.graphicLayers,
+                lyricLines = decompiled.lyricLines,
+                lyricConfig = decompiled.lyricConfig,
+                rawOverrides = emptyList(),
+                importedRegions = decompiled.importedRegions,
+                importedOriginalPalette = decompiled.palette,
+                importedOriginalAlignment = decompiled.lyricConfig.textAlignment,
+                importedOriginalGraphicIds = decompiled.graphicLayers.map { it.id }.toSet(),
+                importedOriginalClearIds = decompiled.clearEvents.map { it.id }.toSet(),
+                importedOriginalPaletteEventIds = decompiled.paletteEvents.map { it.id }.toSet(),
+                rebuildImportedFromTracks = false
             )
         }
         _statusMessage.value = "Reset edits back to original imported .CDG"
@@ -900,7 +966,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             proj.copy(
                 graphicLayers = proj.graphicLayers.map {
                     if (it.id == id) it.copy(timeMs = newTimeMs, durationMs = newDurationMs) else it
-                }
+                },
+                importedOriginalGraphicIds = proj.importedOriginalGraphicIds - id
             )
         }
     }
@@ -910,7 +977,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             proj.copy(
                 paletteEvents = proj.paletteEvents.map {
                     if (it.id == id) it.copy(timeMs = newTimeMs) else it
-                }
+                },
+                importedOriginalPaletteEventIds = proj.importedOriginalPaletteEventIds - id
             )
         }
     }
@@ -920,7 +988,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             proj.copy(
                 clearEvents = proj.clearEvents.map {
                     if (it.id == id) it.copy(timeMs = newTimeMs) else it
-                }
+                },
+                importedOriginalClearIds = proj.importedOriginalClearIds - id
             )
         }
     }
@@ -1477,9 +1546,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun exportCdg(uri: Uri) {
         val packets = _compiled.value?.packets ?: return
+        val proj = _project.value
         startExportJob("Exporting .cdg...") {
             withContext(Dispatchers.IO) {
                 val bytes = CdgStreamCodec.writeToBytes(packets)
+                CdgProjectCompanion.saveCompanion(appContext, bytes, proj)
                 _exportState.value = ExportTaskState(true, 0.6f, "Writing ${bytes.size} bytes...")
                 appContext.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
             }
@@ -1494,6 +1565,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         startExportJob("Packaging MP3+G .zip...") {
             val bytes = CdgStreamCodec.writeToBytes(packets)
             withContext(Dispatchers.IO) {
+                CdgProjectCompanion.saveCompanion(appContext, bytes, proj)
+                val projJson = ProjectSerializer.toJson(proj).toString()
                 appContext.contentResolver.openOutputStream(uri)?.use { out ->
                     ZipHandler.writeMp3GZip(
                         context = appContext,
@@ -1501,6 +1574,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         baseName = proj.title.ifBlank { "karaoke" },
                         cdgBytes = bytes,
                         audioPathOrUri = proj.audioFilePath,
+                        projectJson = projJson,
                         onProgress = { p -> _exportState.value = ExportTaskState(true, p, "Packaging ZIP...") }
                     )
                 }

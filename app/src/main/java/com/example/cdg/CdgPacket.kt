@@ -40,6 +40,20 @@ class CdgPacket private constructor(private val bytes: ByteArray) {
         }
     }
 
+    fun tileRow(): Int = dataByte(2) and 0x1F
+    fun tileCol(): Int = dataByte(3) and 0x3F
+
+    fun withShiftedTileCol(newCol: Int): CdgPacket {
+        if (!isGraphicsPacket ||
+            (instruction != CdgConstants.INSTR_TILE_BLOCK && instruction != CdgConstants.INSTR_TILE_BLOCK_XOR)
+        ) {
+            return this
+        }
+        val copy = bytes.copyOf()
+        copy[4 + 3] = (newCol.coerceIn(0, CdgConstants.TILES_X - 1) and 0x3F).toByte()
+        return CdgPacket(copy)
+    }
+
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is CdgPacket) return false

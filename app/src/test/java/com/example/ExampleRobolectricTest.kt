@@ -361,6 +361,38 @@ class ExampleRobolectricTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("unsaved_edits_import_dialog").assertDoesNotExist()
     }
+
+    @Test
+    fun `cdg project companion caches and restores exact editable project when re-importing exported cdg`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val original = com.example.project.CdgProject(
+            title = "Unfinished Song",
+            durationMs = 8000L,
+            lyricConfig = com.example.project.LyricDisplayConfig(
+                titleCardEnabled = false,
+                textAlignment = com.example.project.LyricTextAlignment.FIRST_LEFT_SECOND_RIGHT,
+                outlineColorIndex = 5,
+                sungOutlineColorIndex = 1
+            ),
+            lyricLines = listOf(
+                com.example.lyrics.LyricLine(id = "u1", text = "So you're leavin'", startMs = 2000L, endMs = 3500L, isTimed = true),
+                com.example.lyrics.LyricLine(id = "u2", text = "In the mornin'", startMs = 4000L, endMs = 5500L, isTimed = true)
+            )
+        )
+        val compiledBytes = com.example.cdg.CdgStreamCodec.writeToBytes(
+            com.example.project.CdgCompiler.compile(original, com.example.project.BitmapFont5x7Rasterizer).packets
+        )
+        com.example.project.CdgProjectCompanion.saveCompanion(context, compiledBytes, original)
+
+        val restored = com.example.project.CdgProjectCompanion.findCompanion(context, compiledBytes)
+        assertTrue("Expected companion project to be found by CDG SHA-256", restored != null)
+        assertEquals("Unfinished Song", restored!!.title)
+        assertEquals(2, restored.lyricLines.size)
+        assertEquals("So you're leavin'", restored.lyricLines[0].text)
+        assertEquals(com.example.project.LyricTextAlignment.FIRST_LEFT_SECOND_RIGHT, restored.lyricConfig.textAlignment)
+        assertEquals(1, restored.lyricConfig.sungOutlineColorIndex)
+    }
 }
+
 
 

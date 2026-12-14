@@ -142,23 +142,152 @@ object CdgCompiler {
         project: CdgProject,
         rasterizer: PixelTextRasterizer
     ): CompiledCdgResult {
+        // If user edited lyric text, enabled Rebuild from Tracks, or selected a two-color outline wipe
+        // on decompiled lyrics, rebuild cleanly from the editable tracks so every text/outline/alignment edit renders crisp.
+        val hasDistinctOutlineWipe = project.importedRegions.isNotEmpty() &&
+            project.lyricConfig.textOutlineEnabled &&
+            project.lyricConfig.outlineColorIndex != project.lyricConfig.sungOutlineColorIndex
+        if (project.rebuildImportedFromTracks || project.hasImportedTextEdit || hasDistinctOutlineWipe) {
+            val cleanProject = project.copy(
+                sourceMode = SourceMode.NEW_PROJECT,
+                originalPackets = emptyList(),
+                rawOverrides = emptyList(),
+                // Exclude auto-extracted snapshot layers when rebuilding cleanly from lyrics so old pixels don't cover new lyrics
+                graphicLayers = project.graphicLayers.filter { it.id !in project.importedOriginalGraphicIds },
+                lyricConfig = project.lyricConfig.copy(titleCardEnabled = false)
+            )
+            return compileNewProject(cleanProject, rasterizer, isOverlay = false)
+        }
+
         val slots = project.originalPackets.toMutableList()
-        val minSlots = msToPacket(project.durationMs)
+        val maxEditedMs = maxOf(
+            project.durationMs,
+            project.lyricLines.filter { it.isTimed }.maxOfOrNull { it.endMs + 500L } ?: 0L
+        )
+        val minSlots = msToPacket(maxEditedMs)
         while (slots.size < minSlots) {
             slots.add(CdgPacket.EMPTY)
         }
 
-        // Apply direct raw overrides (Packet Inspector / CD+G Doctor)
+        // 1) Live Palette / Screen Background / Outline Recoloring on imported CD+G
+        if (project.hasImportedPaletteEdit) {
+            val pal = project.palette.take(16).let { if (it.size == 16) it else CdgColor.defaultStudioPalette() }
+            val lowPkt = CdgPacket.loadColors(highBank = false, colors = pal.subList(0, 8))
+            val highPkt = CdgPacket.loadColors(highBank = true, colors = pal.subList(8, 16))
+            var replacedLow = false
+            var replacedHigh = false
+            for (i in slots.indices) {
+                val p = slots[i]
+                if (!p.isGraphicsPacket) continue
+                if (p.instruction == CdgConstants.INSTR_LOAD_COLORS_LOW) {
+                    slots[i] = lowPkt
+                    replacedLow = true
+                } else if (p.instruction == CdgConstants.INSTR_LOAD_COLORS_HIGH) {
+                    slots[i] = highPkt
+                    replacedHigh = true
+                }
+            }
+            if (!replacedLow && slots.isNotEmpty()) slots[0] = lowPkt
+            if (!replacedHigh && slots.size > 1) slots[1] = highPkt
+        }
+
+        // 2) Live Horizontal Position / Alignment Shifting & Timeline Lyric Block Timing Moves
+        if (project.importedRegions.isNotEmpty() &&
+            (project.hasImportedAlignmentEdit || project.hasImportedRegionTimingEdit)
+        ) {
+            val currentLinesById = project.lyricLines.associateBy { it.id }
+            val movedEntries = mutableListOf<Pair<Int, CdgPacket>>()
+
+            project.importedRegions.forEachIndexed { rIdx, region ->
+                val line = currentLinesById[region.lyricLineId]
+                val widthCols = (region.maxCol - region.minCol).coerceAtLeast(1)
+                val targetMinCol = if (project.hasImportedAlignmentEdit) {
+                    computeAlignedMinCol(
+                        alignment = project.lyricConfig.textAlignment,
+                        slotIndex = region.lineSlotIndex,
+                        widthCols = widthCols
+                    )
+                } else {
+                    region.minCol
+                }
+                val deltaCol = targetMinCol - region.minCol
+                val deltaPkts = if (line != null) {
+                    msToPacket(line.startMs) - msToPacket(region.originalStartMs)
+                } else {
+                    0
+                }
+
+                // Extend window slightly past wipeEndPkt to also shift/move trailing row-clear tiles before next line in same slot
+                val nextSameRowStart = project.importedRegions
+                    .drop(rIdx + 1)
+                    .firstOrNull { nxt -> nxt.minRow <= region.maxRow && nxt.maxRow >= region.minRow }
+                    ?.drawStartPkt ?: slots.size
+                val effectiveEndPkt = minOf(region.wipeEndPkt + 180, nextSameRowStart - 1, slots.size - 1)
+                val startPkt = region.drawStartPkt.coerceIn(0, slots.size - 1)
+
+                for (pktIdx in startPkt..effectiveEndPkt) {
+                    val pkt = slots[pktIdx]
+                    if (!pkt.isGraphicsPacket) continue
+                    val isTile = pkt.instruction == CdgConstants.INSTR_TILE_BLOCK ||
+                        pkt.instruction == CdgConstants.INSTR_TILE_BLOCK_XOR
+                    if (!isTile) continue
+                    val row = pkt.tileRow()
+                    val col = pkt.tileCol()
+                    if (row !in region.minRow..region.maxRow) continue
+                    if (col !in (region.minCol - 1)..(region.maxCol + 1)) continue
+
+                    if (line == null) {
+                        // Line was deleted by user -> remove its tile packets cleanly
+                        slots[pktIdx] = CdgPacket.EMPTY
+                    } else {
+                        val updatedPkt = if (deltaCol != 0) {
+                            pkt.withShiftedTileCol((col + deltaCol).coerceIn(1, CdgConstants.TILES_X - 2))
+                        } else {
+                            pkt
+                        }
+                        if (deltaPkts != 0) {
+                            slots[pktIdx] = CdgPacket.EMPTY
+                            val targetIdx = (pktIdx + deltaPkts).coerceAtLeast(8)
+                            movedEntries.add(targetIdx to updatedPkt)
+                        } else if (deltaCol != 0) {
+                            slots[pktIdx] = updatedPkt
+                        }
+                    }
+                }
+            }
+
+            // Re-insert time-shifted packets into their new timestamps
+            movedEntries.sortBy { it.first }
+            for ((targetIdx, pkt) in movedEntries) {
+                while (slots.size <= targetIdx + 30) {
+                    slots.add(CdgPacket.EMPTY)
+                }
+                var cursor = targetIdx
+                while (cursor < slots.size && !slots[cursor].isEmpty) {
+                    cursor++
+                    if (cursor >= slots.size) slots.add(CdgPacket.EMPTY)
+                }
+                slots[cursor] = pkt
+            }
+        }
+
+        // 3) Apply direct raw overrides (Packet Inspector / CD+G Doctor)
         for (ov in project.rawOverrides) {
             if (ov.packetIndex in slots.indices) {
                 slots[ov.packetIndex] = ov.packet
             }
         }
 
-        val hasHighLevelEdits = project.paletteEvents.isNotEmpty() ||
-            project.clearEvents.isNotEmpty() ||
-            project.graphicLayers.isNotEmpty() ||
-            project.lyricLines.isNotEmpty()
+        // 4) Overlay ONLY newly added user events (new lyrics, new canvas layers, new clears, new palette events)
+        val newPaletteEvents = project.paletteEvents.filter { it.id !in project.importedOriginalPaletteEventIds }
+        val newClearEvents = project.clearEvents.filter { it.id !in project.importedOriginalClearIds }
+        val newGraphicLayers = project.graphicLayers.filter { it.id !in project.importedOriginalGraphicIds }
+        val newLyrics = if (project.importedRegions.isEmpty()) project.lyricLines else emptyList()
+
+        val hasHighLevelEdits = newPaletteEvents.isNotEmpty() ||
+            newClearEvents.isNotEmpty() ||
+            newGraphicLayers.isNotEmpty() ||
+            newLyrics.isNotEmpty()
 
         if (!hasHighLevelEdits) {
             return CompiledCdgResult(
@@ -167,11 +296,14 @@ object CdgCompiler {
             )
         }
 
-        // Compile ONLY user overlay edits into an isolated virtual stream without clobbering t=0
         val overlayProject = project.copy(
             sourceMode = SourceMode.NEW_PROJECT,
             originalPackets = emptyList(),
             rawOverrides = emptyList(),
+            paletteEvents = newPaletteEvents,
+            clearEvents = newClearEvents,
+            graphicLayers = newGraphicLayers,
+            lyricLines = newLyrics,
             lyricConfig = project.lyricConfig.copy(titleCardEnabled = false)
         )
         val overlay = compileNewProject(overlayProject, rasterizer, isOverlay = true)
@@ -216,6 +348,24 @@ object CdgCompiler {
             packets = slots,
             budgetReport = analyzeBudget(slots, lateWarnings + overlay.budgetReport.lateWarnings, unplaced)
         )
+    }
+
+    private fun computeAlignedMinCol(
+        alignment: LyricTextAlignment,
+        slotIndex: Int,
+        widthCols: Int
+    ): Int {
+        val safeLeftCol = 2
+        val safeRightCol = CdgConstants.TILES_X - 3 // 47 (1-tile margin inside safe area 1..48)
+        val maxStartCol = (safeRightCol - widthCols).coerceAtLeast(safeLeftCol)
+        val centerCol = ((safeLeftCol + maxStartCol) / 2).coerceIn(safeLeftCol, maxStartCol)
+        return when (alignment) {
+            LyricTextAlignment.LEFT -> safeLeftCol
+            LyricTextAlignment.CENTER -> centerCol
+            LyricTextAlignment.RIGHT -> maxStartCol
+            LyricTextAlignment.FIRST_LEFT_SECOND_RIGHT -> if (slotIndex == 0) safeLeftCol else maxStartCol
+            LyricTextAlignment.ALTERNATING_LEFT_RIGHT -> if (slotIndex % 2 == 0) safeLeftCol else maxStartCol
+        }
     }
 
     private fun compileNewProject(
